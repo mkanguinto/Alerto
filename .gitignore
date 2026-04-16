@@ -46,7 +46,7 @@ yarn-error.log*
 # EAS
 .easignore
 
-
+/android
 
 # Cloudflare binary
 cloudflared-windows-amd64.exe
