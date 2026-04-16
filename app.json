@@ -1,16 +1,13 @@
 {
   "expo": {
     "name": "Alerto",
-    "slug": "Alerto",
+    "slug": "alerto",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/siren1.png",
     "scheme": "alerto",
     "userInterfaceStyle": "automatic",
     "runtimeVersion": "1.0.0",
-    "updates": {
-      "url": "https://u.expo.dev/8a23da6f-acdd-43cf-b3d6-58615619ec00"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.keira.alerto",
@@ -30,13 +27,17 @@
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
-        "android.permission.CAMERA",
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
-      ]
+      ],
+      "config": {
+        "googleMaps": {
+          "apiKey": "AIzaSyAjwhjTZ7tH_V9gri0LY9UlS023rklS3Hc"
+        }
+      }
     },
     "web": {
       "output": "static",
@@ -62,18 +63,26 @@
       "expo-audio",
       "expo-speech-recognition",
       "expo-font",
-      "expo-image"
+      "expo-image",
+      [
+        "react-native-maps",
+        {
+          "android": {
+            "apiKey": "AIzaSyAjwhjTZ7tH_V9gri0LY9UlS023rklS3Hc"
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
     "extra": {
+      "router": {},
       "eas": {
-        "projectId": "8a23da6f-acdd-43cf-b3d6-58615619ec00"
-      },
-      "router": {}
+        "projectId": "c3d13890-08f3-462e-9eb3-05afdee81cc1"
+      }
     },
-    "owner": "fvrcll"
+    "owner": "bykaye"
   }
 }

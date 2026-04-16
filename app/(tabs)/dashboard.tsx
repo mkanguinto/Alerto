@@ -4,13 +4,18 @@ import { collection, getDocs } from "firebase/firestore";
 import React, { useContext, useEffect, useState } from "react";
 import {
   Alert,
+  Dimensions,
   Image,
+  Modal,
   SafeAreaView,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
-  View
+  View,
+  RefreshControl
 } from "react-native";
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import AlertDetailModal from "../AlertDetailModal";
 import { GlobalSearchModal } from '../../components/GlobalSearchModal';
 import { useGlobalSearch } from '../../components/useGlobalSearch';
 import { VoiceResult } from '../../components/VoiceRecognition';
@@ -18,6 +23,8 @@ import { auth, db } from '../../firebaseConfig';
 import { LocationContext } from '../_layout';
 import { useAlerts } from '../AlertsContext';
 import { ScaledText } from "../ScaledText";
+import { LoadingScreen } from '../../components/LoadingScreen';
+import { useAccessibility } from '../../components/AccessibilityContext';
 
 const QUICK_ACCESS = [
   { id: 1, icon: "siren1.png", label: "Alerts", isImage: true },
@@ -34,12 +41,23 @@ export default function Dashboard() {
   const [voiceResults, setVoiceResults] = useState<VoiceResult[]>([]);
   const [voiceQuery, setVoiceQuery] = useState("");
   const { location, latitude, longitude } = useContext(LocationContext);
-  const [nearestCenters, setNearestCenters] = useState<any[]>([]);
   const [userName, setUserName] = useState('User');
+  const [nearestCenters, setNearestCenters] = useState<any[]>([]);
   const [currentDate, setCurrentDate] = useState(new Date());
+  const [centersLoading, setCentersLoading] = useState(true);
+  const [selectedAlert, setSelectedAlert] = useState<any | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(false);
 
-  const { topAlerts, loading } = useAlerts();
-  const { performGlobalSearch, isLocationEnabled } = useGlobalSearch();
+  const { topAlerts, loading, refresh } = useAlerts();
+  const { performGlobalSearch } = useGlobalSearch();
+  const { isLocationEnabled } = useAccessibility();
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    if (refresh) await refresh();
+    setRefreshing(false);
+  };
 
   useEffect(() => {
     const currentUser = auth.currentUser;
@@ -59,12 +77,32 @@ export default function Dashboard() {
     return () => clearInterval(interval);
   }, []);
 
+  // Check if new user — show welcome modal once
+  useEffect(() => {
+    const checkFirstTime = async () => {
+      try {
+        const seen = await AsyncStorage.getItem('@alerto_welcome_seen');
+        if (!seen) {
+          setShowWelcome(true);
+        }
+      } catch (e) { }
+    };
+    checkFirstTime();
+  }, []);
+
+  const dismissWelcome = async () => {
+    setShowWelcome(false);
+    try {
+      await AsyncStorage.setItem('@alerto_welcome_seen', 'true');
+    } catch (e) { }
+  };
+
   const formatDate = (date: Date) => {
-    const options: Intl.DateTimeFormatOptions = { 
-      weekday: 'long', 
-      year: 'numeric', 
-      month: 'long', 
-      day: 'numeric' 
+    const options: Intl.DateTimeFormatOptions = {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
     };
     return date.toLocaleDateString(undefined, options);
   };
@@ -102,6 +140,8 @@ export default function Dashboard() {
         }
       } catch (error) {
         console.log("❌ Error loading centers:", error);
+      } finally {
+        setCentersLoading(false);
       }
     }
     loadNearestCenters();
@@ -122,107 +162,69 @@ export default function Dashboard() {
     } else if (disasterType === "earthquake") {
       return alertsToFilter.filter(alert => alert.type === "earthquake");
     } else if (disasterType === "flood") {
-      return alertsToFilter.filter(alert => 
-        alert.title.toLowerCase().includes("flood") || 
+      return alertsToFilter.filter(alert =>
+        alert.title.toLowerCase().includes("flood") ||
         alert.desc.toLowerCase().includes("flood")
       );
     } else if (disasterType === "fire") {
-      return alertsToFilter.filter(alert => 
-        alert.title.toLowerCase().includes("fire") || 
+      return alertsToFilter.filter(alert =>
+        alert.title.toLowerCase().includes("fire") ||
         alert.desc.toLowerCase().includes("fire")
       );
     }
     return [];
   };
 
-const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) => {
-  setVoiceQuery(query);
-  setSearchQuery(query);
-  setModalVisible(false);
+  const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) => {
+    setVoiceQuery(query);
+    setSearchQuery(query);
+    setModalVisible(false);
 
-  // Check result type first for direct navigation
-  if (results && results.length > 0) {
-    const firstResult = results[0];
-
-    // Redirect to hotlines page
-    if (firstResult.type === 'hotline') {
-      router.push("/hotlines");
-      return;
-    }
-
-    // Redirect to hazard map for evacuation centers
-    if (firstResult.type === 'center') {
-      router.push("/hazard-map");
-      return;
-    }
-
-    // For alerts (typhoon, flood, earthquake, fire) — show in dashboard
-    if (firstResult.type === 'alert') {
+    // For voice search, we now show the results on the dashboard with links
+    if (results && results.length > 0) {
+      setVoiceResults(results);
       const disasterType = detectDisasterType(query);
       if (disasterType) {
         const filtered = filterAlertsByDisasterType(disasterType, topAlerts);
         setFilteredAlerts(filtered);
-        setVoiceResults(results);
-      } else {
-        setVoiceResults(results);
       }
       return;
     }
 
-    // Checklist
-    if (firstResult.type === 'checklist') {
-      router.push("/prep-guide");
+    // Fallback: try disaster type detection from query string
+    const disasterType = detectDisasterType(query);
+    if (disasterType) {
+      const filtered = filterAlertsByDisasterType(disasterType, topAlerts);
+      setFilteredAlerts(filtered);
       return;
     }
-  }
 
-  // Fallback: try disaster type detection from query string
-  const disasterType = detectDisasterType(query);
-  if (disasterType) {
-    const filtered = filterAlertsByDisasterType(disasterType, topAlerts);
-    setFilteredAlerts(filtered);
-    if (filtered.length === 0) {
-      Alert.alert("No Results", `No ${disasterType} alerts found`);
+    // Generic fallback
+    if (results && results.length > 0) {
+      setVoiceResults(results);
     }
-    return;
-  }
-
-  // Generic fallback
-  if (results && results.length > 0) {
-    setVoiceResults(results);
-  }
-};
+  };
 
   const performSearch = (query: string) => {
     const lowerQuery = query.toLowerCase();
     setSearchQuery(query);
     setVoiceResults([]);
     setVoiceQuery("");
-    
+
     const disasterType = detectDisasterType(query);
     if (disasterType) {
       const filtered = filterAlertsByDisasterType(disasterType, topAlerts);
       setFilteredAlerts(filtered);
-      if (filtered.length === 0) {
-        Alert.alert("No Results", `No ${disasterType} alerts found`);
-      } else {
-        Alert.alert("Search Results", `Found ${filtered.length} ${disasterType} alert(s)`);
-      }
       setModalVisible(false);
       setTimeout(() => { router.push("/alerts"); }, 500);
       return;
     } else {
-      const filtered = topAlerts.filter(alert => 
+      const filtered = topAlerts.filter(alert =>
         alert.title.toLowerCase().includes(lowerQuery) ||
         alert.desc.toLowerCase().includes(lowerQuery) ||
         alert.type.toLowerCase().includes(lowerQuery)
       );
       setFilteredAlerts(filtered);
-      if (filtered.length === 0 && lowerQuery !== "") {
-        Alert.alert("No Results", `No alerts found for "${query}"`);
-      } else if (filtered.length > 0 && lowerQuery !== "") {
-        Alert.alert("Search Results", `Found ${filtered.length} alert(s) for "${query}"`);
-      }
     }
     setModalVisible(false);
   };
@@ -252,9 +254,24 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
     }
   };
 
+  const pageLoading = loading || centersLoading;
+
+  if (pageLoading) {
+    return <LoadingScreen
+      message="Checking for active alerts..."
+      subMessage="Fetching the latest updates for your safety"
+    />;
+  }
+
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#D62828" />
+        }
+      >
         <View style={styles.topRow}>
           <TouchableOpacity style={styles.searchBar} onPress={() => setModalVisible(true)}>
             <ScaledText style={[searchQuery ? styles.searchTxt : styles.searchPlaceholder, { fontSize: 14 }]}>
@@ -275,25 +292,44 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
           )}
         </View>
 
-        <View style={styles.welcomeCard}>
-          <ScaledText variant="h2" style={styles.userName}>Welcome, {userName}!</ScaledText>
-          <ScaledText variant="label" style={styles.welcomeSub}>{location}</ScaledText>
-          <ScaledText variant="body" style={styles.dateDisplay}>{formatDate(currentDate)}</ScaledText>
-          <ScaledText variant="label" style={styles.timeDisplay}>{formatTime(currentDate)}</ScaledText>
-          <TouchableOpacity style={styles.alertPill}>
-            <ScaledText variant="label" style={styles.alertPillTxt}>
-              {topAlerts.length > 0 ? topAlerts[0].title : "No active alerts"}
-            </ScaledText>
-            <ScaledText variant="label" style={styles.alertPillArrow}>›</ScaledText>
-          </TouchableOpacity>
+        <View style={styles.header}>
+          <View style={styles.headerTop}>
+            <View>
+              <ScaledText variant="h2" style={styles.userName}>Hello, {userName}</ScaledText>
+              <View style={styles.locationRow}>
+                <MaterialIcons 
+                  name={isLocationEnabled ? "location-pin" : "location-off"} 
+                  size={14} 
+                  color="rgba(255,255,255,0.85)" 
+                />
+                <ScaledText variant="caption" style={styles.locationText}>
+                  {isLocationEnabled ? location : "No location found"}
+                </ScaledText>
+              </View>
+            </View>
+            <View style={styles.profileCircle}>
+              <ScaledText style={styles.profileInitial}>{userName.charAt(0).toUpperCase()}</ScaledText>
+            </View>
+          </View>
+
+          <View style={styles.timeBanner}>
+            <View style={styles.timeBlock}>
+              <MaterialIcons name="event" size={14} color="#FFF" />
+              <ScaledText variant="caption" style={styles.dateTimeText}>{formatDate(currentDate)}</ScaledText>
+            </View>
+            <View style={styles.timeBlock}>
+              <MaterialIcons name="access-time" size={14} color="#FFF" />
+              <ScaledText variant="caption" style={styles.dateTimeText}>{formatTime(currentDate)}</ScaledText>
+            </View>
+          </View>
         </View>
 
         <ScaledText variant="h3" style={styles.sectionTitle}>Quick access</ScaledText>
         <View style={styles.quickRow}>
           {QUICK_ACCESS.map((item) => (
-            <TouchableOpacity 
-              key={item.id} 
-              style={styles.quickTile} 
+            <TouchableOpacity
+              key={item.id}
+              style={styles.quickTile}
               onPress={() => {
                 if (item.label === "Evacuation Centers") router.push("/hazard-map");
                 if (item.label === "Alerts") router.push("/alerts");
@@ -309,8 +345,8 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
                     item.icon === "siren1.png"
                       ? require("../../assets/images/siren1.png")
                       : item.icon === "hotlines.png"
-                      ? require("../../assets/images/hotlines.png")
-                      : require("../../assets/images/checklist.png")
+                        ? require("../../assets/images/hotlines.png")
+                        : require("../../assets/images/checklist.png")
                   }
                   style={styles.quickIconImage}
                 />
@@ -333,54 +369,92 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
             </View>
 
             {voiceResults.map((result, idx) => {
+              let targetTab = "";
+              let tabLabel = "";
+
+              if (result.type === 'alert') { targetTab = "/alerts"; tabLabel = "See in Alerts"; }
+              else if (result.type === 'center') { targetTab = "/hazard-map"; tabLabel = "View in Map"; }
+              else if (result.type === 'hotline') { targetTab = "/hotlines"; tabLabel = "Go to Hotlines"; }
+              else if (result.type === 'checklist') { targetTab = "/prep-guide"; tabLabel = "Open Prep Guide"; }
+
               if (result.type === 'alert') {
                 return (
-                  <TouchableOpacity 
-                    key={idx} 
-                    style={[styles.alertCard, { backgroundColor: result.color || "#E8802F" }]}
-                    onPress={() => handleVoiceResultTap(result)}
-                  >
-                    <View style={styles.alertTop}>
-                      <View style={styles.levelBadge}>
-                        <ScaledText variant="label" style={styles.levelTxt}>{result.source}</ScaledText>
+                  <View key={idx} style={[styles.alertCard, { backgroundColor: result.color || "#E8802F" }]}>
+                    <TouchableOpacity
+                      activeOpacity={0.8}
+                      onPress={() => handleVoiceResultTap(result)}
+                    >
+                      <View style={styles.alertTop}>
+                        <View style={styles.levelBadge}>
+                          <ScaledText variant="label" style={styles.levelTxt}>{result.source}</ScaledText>
+                        </View>
+                        <ScaledText variant="caption" style={styles.alertTime}>{result.icon}</ScaledText>
                       </View>
-                      <ScaledText variant="caption" style={styles.alertTime}>{result.icon}</ScaledText>
-                    </View>
-                    <ScaledText variant="h4" style={styles.alertTitle}>{result.title}</ScaledText>
-                    <ScaledText variant="body" style={styles.alertDesc}>{result.desc}</ScaledText>
-                  </TouchableOpacity>
+                      <ScaledText variant="h4" style={styles.alertTitle}>{result.title}</ScaledText>
+                      <ScaledText variant="body" style={styles.alertDesc}>{result.desc}</ScaledText>
+                    </TouchableOpacity>
+
+                    {targetTab && (
+                      <TouchableOpacity
+                        style={styles.resultLinkBtn}
+                        onPress={() => router.push(targetTab as any)}
+                      >
+                        <ScaledText variant="label" style={styles.resultLinkText}>{tabLabel} →</ScaledText>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 );
               } else if (result.type === 'center') {
                 return (
-                  <TouchableOpacity 
-                    key={idx} 
-                    style={styles.centerCard}
-                    onPress={() => handleVoiceResultTap(result)}
-                  >
-                    <View style={styles.centerIconWrap}>
-                      <MaterialIcons name="location-city" size={20} color="#D62828" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <ScaledText variant="body" style={styles.centerName}>{result.title}</ScaledText>
-                      <ScaledText variant="caption" style={styles.centerType}>{result.desc}</ScaledText>
-                    </View>
-                    <ScaledText variant="h4" style={styles.centerDist}>›</ScaledText>
-                  </TouchableOpacity>
+                  <View key={idx} style={styles.centerCard}>
+                    <TouchableOpacity
+                      style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}
+                      onPress={() => handleVoiceResultTap(result)}
+                    >
+                      <View style={styles.centerIconWrap}>
+                        <MaterialIcons name="location-city" size={20} color="#D62828" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <ScaledText variant="body" style={styles.centerName}>{result.title}</ScaledText>
+                        <ScaledText variant="caption" style={styles.centerType}>{result.desc}</ScaledText>
+                      </View>
+                      <ScaledText variant="h4" style={styles.centerDist}>›</ScaledText>
+                    </TouchableOpacity>
+
+                    {targetTab && (
+                      <TouchableOpacity
+                        style={styles.resultLinkBtnCenter}
+                        onPress={() => router.push(targetTab as any)}
+                      >
+                        <ScaledText variant="label" style={styles.resultLinkTextCenter}>View in Map →</ScaledText>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 );
               } else {
                 return (
-                  <TouchableOpacity 
-                    key={idx} 
-                    style={[styles.actionCard]}
-                    onPress={() => handleVoiceResultTap(result)}
-                  >
-                    <ScaledText style={[styles.actionIcon, { fontSize: 28 }]}>{result.icon}</ScaledText>
-                    <View style={{ flex: 1 }}>
-                      <ScaledText variant="body" style={styles.actionTitle}>{result.title}</ScaledText>
-                      <ScaledText variant="caption" style={styles.actionDesc}>{result.desc}</ScaledText>
-                    </View>
-                    <ScaledText variant="h4" style={styles.actionArrow}>›</ScaledText>
-                  </TouchableOpacity>
+                  <View key={idx} style={[styles.actionCard]}>
+                    <TouchableOpacity
+                      style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}
+                      onPress={() => handleVoiceResultTap(result)}
+                    >
+                      <ScaledText style={[styles.actionIcon, { fontSize: 28 }]}>{result.icon}</ScaledText>
+                      <View style={{ flex: 1 }}>
+                        <ScaledText variant="body" style={styles.actionTitle}>{result.title}</ScaledText>
+                        <ScaledText variant="caption" style={styles.actionDesc}>{result.desc}</ScaledText>
+                      </View>
+                      <ScaledText variant="h4" style={styles.actionArrow}>›</ScaledText>
+                    </TouchableOpacity>
+
+                    {targetTab && (
+                      <TouchableOpacity
+                        style={styles.resultLinkBtnAction}
+                        onPress={() => router.push(targetTab as any)}
+                      >
+                        <ScaledText variant="label" style={styles.resultLinkTextCenter}>{tabLabel} →</ScaledText>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 );
               }
             })}
@@ -391,16 +465,20 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
           <ScaledText variant="h3" style={styles.sectionTitle}>
             {searchQuery ? `Results for "${searchQuery}"` : "Active alerts"}
           </ScaledText>
-          {searchQuery && (
+          {searchQuery ? (
             <TouchableOpacity onPress={clearSearch}>
               <ScaledText variant="label" style={styles.seeAll}>Clear</ScaledText>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity onPress={() => router.push("/alerts")}>
+              <ScaledText variant="label" style={styles.seeAll}>View all</ScaledText>
             </TouchableOpacity>
           )}
         </View>
 
         {loading ? (
           <ScaledText variant="body" style={{ color: "#888", marginBottom: 12 }}>Loading alerts...</ScaledText>
-        ) : filteredAlerts.length === 0 && searchQuery ? (
+        ) : filteredAlerts.length === 0 && searchQuery && voiceResults.length === 0 ? (
           <ScaledText variant="body" style={{ color: "#888", marginBottom: 12 }}>
             No alerts found for "{searchQuery}"
           </ScaledText>
@@ -408,13 +486,17 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
           <ScaledText variant="body" style={{ color: "#888", marginBottom: 12 }}>No active alerts</ScaledText>
         ) : (
           (searchQuery ? filteredAlerts : topAlerts).map((a) => (
-            <TouchableOpacity key={a.id} style={[styles.alertCard, { backgroundColor: a.color }]}>
+            <TouchableOpacity
+              key={a.id}
+              style={[styles.alertCard, { backgroundColor: a.color }]}
+              onPress={() => setSelectedAlert(a)}
+            >
               <View style={styles.alertTop}>
                 <View style={styles.levelBadge}><ScaledText variant="label" style={styles.levelTxt}>{a.level}</ScaledText></View>
                 <ScaledText variant="caption" style={styles.alertTime}>{a.time}</ScaledText>
               </View>
-              <ScaledText variant="h4" style={styles.alertTitle}>{a.title}</ScaledText>
-              <ScaledText variant="body" style={styles.alertDesc}>{a.desc}</ScaledText>
+              <ScaledText variant="h4" style={styles.alertTitle} numberOfLines={1}>{a.title}</ScaledText>
+              <ScaledText variant="body" style={styles.alertDesc} numberOfLines={2}>{a.desc}</ScaledText>
             </TouchableOpacity>
           ))
         )}
@@ -437,7 +519,11 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
               <ScaledText variant="caption" style={styles.centerType}>{c.type || "Evacuation Center"}</ScaledText>
             </View>
             <View style={{ alignItems: "flex-end" }}>
-              <ScaledText variant="label" style={styles.centerDist}>{c.distance ? `${c.distance.toFixed(1)} km` : "—"}</ScaledText>
+              {isLocationEnabled ? (
+                <ScaledText variant="label" style={styles.centerDist}>{c.distance ? `${c.distance.toFixed(1)} km` : "—"}</ScaledText>
+              ) : (
+                <MaterialIcons name="location-off" size={16} color="#AAA" />
+              )}
             </View>
           </TouchableOpacity>
         ))}
@@ -445,14 +531,118 @@ const handleVoiceResults = (query: string, results: VoiceResult[] | undefined) =
         <View style={{ height: 20 }} />
       </ScrollView>
 
-      <GlobalSearchModal 
-        visible={modalVisible} 
-        onClose={() => setModalVisible(false)} 
+      <GlobalSearchModal
+        visible={modalVisible}
+        onClose={() => setModalVisible(false)}
         onSearch={performSearch}
         onVoiceResults={handleVoiceResults}
         allAlerts={topAlerts}
         nearestCenters={nearestCenters}
       />
+
+      {selectedAlert && (
+        <Modal
+          visible={true}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => setSelectedAlert(null)}
+        >
+          <AlertDetailModal alert={selectedAlert} onClose={() => setSelectedAlert(null)} />
+        </Modal>
+      )}
+
+      {/* Welcome Onboarding Modal */}
+      <Modal
+        visible={showWelcome}
+        animationType="fade"
+        transparent
+        onRequestClose={dismissWelcome}
+      >
+        <View style={styles.welcomeOverlay}>
+          <View style={styles.welcomeCard}>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {/* Logo / Brand */}
+              <View style={styles.welcomeLogoWrap}>
+                <View style={styles.welcomeLogoBg}>
+                  <MaterialIcons name="notifications-active" size={32} color="#FFF" />
+                </View>
+              </View>
+              <ScaledText variant="h2" style={styles.welcomeTitle}>Welcome to Alerto</ScaledText>
+              <ScaledText variant="body" style={styles.welcomeSubtitle}>
+                Your personal disaster preparedness companion. Here's what each section does:
+              </ScaledText>
+
+              {/* Tab Explanations */}
+              <View style={styles.welcomeSection}>
+                <View style={styles.welcomeItem}>
+                  <View style={[styles.welcomeIconWrap, { backgroundColor: "rgba(214,40,40,0.1)" }]}>
+                    <MaterialIcons name="dashboard" size={22} color="#D62828" />
+                  </View>
+                  <View style={styles.welcomeItemText}>
+                    <ScaledText variant="label" style={styles.welcomeItemTitle}>Dashboard</ScaledText>
+                    <ScaledText variant="caption" style={styles.welcomeItemDesc}>
+                      Your overview — see active alerts, nearby evacuation centers, and quick access to all features.
+                    </ScaledText>
+                  </View>
+                </View>
+
+                <View style={styles.welcomeItem}>
+                  <View style={[styles.welcomeIconWrap, { backgroundColor: "rgba(230,126,34,0.1)" }]}>
+                    <MaterialIcons name="warning" size={22} color="#E67E22" />
+                  </View>
+                  <View style={styles.welcomeItemText}>
+                    <ScaledText variant="label" style={styles.welcomeItemTitle}>Alerts</ScaledText>
+                    <ScaledText variant="caption" style={styles.welcomeItemDesc}>
+                      Real-time disaster alerts from PAGASA, PHIVOLCS & USGS. Switch between Live and Demo data.
+                    </ScaledText>
+                  </View>
+                </View>
+
+                <View style={styles.welcomeItem}>
+                  <View style={[styles.welcomeIconWrap, { backgroundColor: "rgba(46,204,113,0.1)" }]}>
+                    <MaterialIcons name="map" size={22} color="#2ECC71" />
+                  </View>
+                  <View style={styles.welcomeItemText}>
+                    <ScaledText variant="label" style={styles.welcomeItemTitle}>Hazard Map</ScaledText>
+                    <ScaledText variant="caption" style={styles.welcomeItemDesc}>
+                      View hazard zones, evacuation centers near you, and plan safe routes during emergencies.
+                    </ScaledText>
+                  </View>
+                </View>
+
+                <View style={styles.welcomeItem}>
+                  <View style={[styles.welcomeIconWrap, { backgroundColor: "rgba(52,152,219,0.1)" }]}>
+                    <MaterialIcons name="menu-book" size={22} color="#3498DB" />
+                  </View>
+                  <View style={styles.welcomeItemText}>
+                    <ScaledText variant="label" style={styles.welcomeItemTitle}>Prep Guide</ScaledText>
+                    <ScaledText variant="caption" style={styles.welcomeItemDesc}>
+                      Disaster preparedness guides and an emergency go-bag checklist to keep your family ready.
+                    </ScaledText>
+                  </View>
+                </View>
+
+                <View style={styles.welcomeItem}>
+                  <View style={[styles.welcomeIconWrap, { backgroundColor: "rgba(155,89,182,0.1)" }]}>
+                    <MaterialIcons name="person" size={22} color="#9B59B6" />
+                  </View>
+                  <View style={styles.welcomeItemText}>
+                    <ScaledText variant="label" style={styles.welcomeItemTitle}>Profile</ScaledText>
+                    <ScaledText variant="caption" style={styles.welcomeItemDesc}>
+                      Manage your account, emergency contacts, and accessibility controls (text size, voice input & more).
+                    </ScaledText>
+                  </View>
+                </View>
+              </View>
+            </ScrollView>
+
+            <TouchableOpacity style={styles.welcomeBtn} onPress={dismissWelcome}>
+              <ScaledText variant="button" style={styles.welcomeBtnText}>Get Started</ScaledText>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
     </SafeAreaView>
   );
 }
@@ -468,38 +658,258 @@ const styles = StyleSheet.create({
   searchBtn: { width: 46, height: 46, borderRadius: 12, backgroundColor: "#FFF", alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "#E8E8E8" },
   searchIcon: { width: 22, height: 22, resizeMode: "contain", tintColor: "#0D0D0D" },
   searchBtnIcon: { color: "#FFF" },
-  welcomeCard: { backgroundColor: "#D62828", borderRadius: 18, padding: 16, marginBottom: 24, position: "relative", overflow: "hidden" },
-  userName: { color: "#FFF", marginBottom: 2 },
-  welcomeSub: { color: "rgba(255,255,255,0.8)", marginBottom: 8 },
-  dateDisplay: { color: "rgba(255,255,255,0.9)", fontWeight: "600", marginBottom: 2, marginTop: 6 },
-  timeDisplay: { color: "rgba(255,255,255,0.8)", marginBottom: 12 },
-  alertPill: { backgroundColor: "rgba(255,255,255,0.2)", borderRadius: 30, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 10 },
-  alertPillTxt: { color: "#FFF", flex: 1 },
-  alertPillArrow: { color: "#FFF", marginLeft: 8 },
-  sectionTitle: { color: "#0D0D0D", marginBottom: 12 },
+  header: {
+    backgroundColor: "#D62828",
+    borderRadius: 24,
+    padding: 20,
+    marginBottom: 24,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  headerTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  userName: {
+    color: "#FFF",
+    fontWeight: "800",
+    fontSize: 22,
+    marginBottom: 4,
+  },
+  locationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  locationText: {
+    color: "rgba(255,255,255,0.85)",
+    fontSize: 13,
+  },
+  profileCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: "rgba(255,255,255,0.2)",
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: "rgba(255,255,255,0.4)",
+  },
+  profileInitial: {
+    color: "#FFF",
+    fontSize: 20,
+    fontWeight: "800",
+  },
+  timeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.15)",
+  },
+  timeBlock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dateTimeText: {
+    color: "rgba(255,255,255,0.85)",
+    fontSize: 12,
+  },
+  sectionTitle: {
+    color: "#0D0D0D",
+    fontSize: 18,
+    fontWeight: "800",
+    marginBottom: 16
+  },
+
   sectionHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
   seeAll: { color: "#D62828" },
   quickRow: { flexDirection: "row", gap: 10, marginBottom: 24 },
-  quickTile: { flex: 1, aspectRatio: 1, backgroundColor: "#FFF", borderRadius: 14, alignItems: "center", justifyContent: "center", borderWidth: 1.5, borderColor: "#E0E0E0" },
+  quickTile: {
+    flex: 1,
+    aspectRatio: 1,
+    backgroundColor: "#FFF",
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "#F0F0F0",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 2,
+  },
   quickIconImage: { width: 28, height: 28, marginBottom: 6, resizeMode: "contain" },
   quickIconMaterial: { marginBottom: 6 },
   quickLabel: { color: "#555", textAlign: "center" },
-  alertCard: { borderRadius: 16, padding: 18, marginBottom: 12 },
-  alertTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
-  levelBadge: { backgroundColor: "rgba(255,255,255,0.25)", borderRadius: 20, paddingHorizontal: 10, paddingVertical: 4 },
-  levelTxt: { color: "#FFF", letterSpacing: 0.5 },
-  alertTime: { color: "rgba(255,255,255,0.8)" },
-  alertTitle: { color: "#FFF", marginBottom: 6 },
-  alertDesc: { color: "rgba(255,255,255,0.9)", lineHeight: 19 },
-  centerCard: { backgroundColor: "#F5F5F5", borderRadius: 12, padding: 14, flexDirection: "row", alignItems: "center", marginBottom: 10, borderWidth: 1, borderColor: "#E8E8E8" },
-  centerIconWrap: { width: 40, height: 40, backgroundColor: "rgba(214,40,40,0.1)", borderRadius: 10, alignItems: "center", justifyContent: "center", marginRight: 12 },
-  centerName: { color: "#0D0D0D", marginBottom: 2 },
-  centerType: { color: "#888" },
-  centerDist: { color: "#D62828" },
+  alertCard: {
+    borderRadius: 16,
+    padding: 18,
+    marginBottom: 16,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  alertTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
+  levelBadge: { backgroundColor: "rgba(255,255,255,0.3)", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 4 },
+  levelTxt: { color: "#FFF", fontWeight: "700", fontSize: 10, textTransform: 'uppercase' },
+  resultLinkLabel: { color: "rgba(255,255,255,0.8)", fontSize: 12 },
+
+  // ── Welcome Modal ──────────────────────────────────────────────
+  welcomeOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  welcomeCard: {
+    backgroundColor: "#FFF",
+    borderRadius: 24,
+    padding: 28,
+    width: "100%",
+    maxHeight: Dimensions.get('window').height * 0.8,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 24,
+    elevation: 10,
+  },
+  welcomeLogoWrap: {
+    alignItems: "center",
+    marginBottom: 16,
+  },
+  welcomeLogoBg: {
+    width: 64,
+    height: 64,
+    borderRadius: 20,
+    backgroundColor: "#D62828",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  welcomeTitle: {
+    textAlign: "center",
+    fontWeight: "800",
+    color: "#0D0D0D",
+    marginBottom: 8,
+  },
+  welcomeSubtitle: {
+    textAlign: "center",
+    color: "#888",
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  welcomeSection: {
+    gap: 16,
+    marginBottom: 20,
+  },
+  welcomeItem: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 12,
+  },
+  welcomeIconWrap: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  welcomeItemText: {
+    flex: 1,
+  },
+  welcomeItemTitle: {
+    fontWeight: "700",
+    color: "#0D0D0D",
+    marginBottom: 2,
+  },
+  welcomeItemDesc: {
+    color: "#888",
+    lineHeight: 16,
+  },
+  welcomeBtn: {
+    backgroundColor: "#D62828",
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: "center",
+    marginTop: 4,
+  },
+  welcomeBtnText: {
+    color: "#FFF",
+    fontWeight: "800",
+    fontSize: 16,
+  },
+  alertTime: { color: "rgba(255,255,255,0.9)", fontSize: 10, fontWeight: "600" },
+  alertTitle: { color: "#FFF", fontSize: 17, fontWeight: "800", marginBottom: 6 },
+  alertDesc: { color: "rgba(255,255,255,0.95)", lineHeight: 18, fontSize: 13 },
+  centerCard: {
+    backgroundColor: "#FFF",
+    borderRadius: 20,
+    padding: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: "#F0F0F0",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  centerIconWrap: {
+    width: 44,
+    height: 44,
+    backgroundColor: "rgba(214,40,40,0.08)",
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 14
+  },
+  centerName: { color: "#0D0D0D", fontSize: 15, fontWeight: "700", marginBottom: 2 },
+  centerType: { color: "#8E8E93", fontSize: 12 },
+  centerDist: { color: "#D62828", fontWeight: "800", fontSize: 13 },
   centerDot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: "#2ECC71", marginVertical: 2 },
   actionCard: { flexDirection: "row", alignItems: "center", backgroundColor: "#FFF", borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: "#E8E8E8" },
   actionIcon: { marginRight: 12 },
   actionTitle: { color: "#0D0D0D", marginBottom: 2 },
   actionDesc: { color: "#888" },
   actionArrow: { color: "#D62828" },
+  resultLinkBtn: {
+    marginTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.2)",
+    paddingTop: 10,
+    alignItems: 'flex-end'
+  },
+  resultLinkText: {
+    color: "#FFF",
+    fontWeight: "700"
+  },
+  resultLinkBtnCenter: {
+    marginLeft: 12,
+    paddingLeft: 12,
+    borderLeftWidth: 1,
+    borderLeftColor: "#E8E8E8"
+  },
+  resultLinkTextCenter: {
+    color: "#D62828",
+    fontWeight: "700"
+  },
+  resultLinkBtnAction: {
+    marginLeft: 12,
+    paddingLeft: 12,
+    borderLeftWidth: 1,
+    borderLeftColor: "#E8E8E8"
+  }
 });

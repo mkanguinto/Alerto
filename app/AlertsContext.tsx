@@ -1,3 +1,4 @@
+import axios from 'axios';
 import * as Location from "expo-location";
 import React, { createContext, ReactNode, useCallback, useEffect, useState } from 'react';
 
@@ -12,6 +13,7 @@ export type AlertItem = {
   title: string;
   desc: string;
   time: string;
+  timestamp: number; // Added for precise sorting
   color: string;
   icon: any;
   raw: any;
@@ -33,6 +35,8 @@ export type AlertsContextType = {
   topAlerts: AlertItem[];
   lastRefresh: Date | null;
   liveError: string | null;
+  sortMode: 'date' | 'severity' | 'distance';
+  setSortMode: (mode: 'date' | 'severity' | 'distance') => void;
   refresh: () => void;
 };
 
@@ -47,10 +51,10 @@ const SEVERITY_ORDER: Record<string, number> = {
 
 function getTypeIcon(type: AlertType): any {
   switch (type) {
-    case 'flood':      return require('../assets/images/flood.png');
+    case 'flood': return require('../assets/images/flood.png');
     case 'earthquake': return require('../assets/images/earthquake.png');
-    case 'typhoon':    return require('../assets/images/typhoon.png');
-    default:           return null;
+    case 'typhoon': return require('../assets/images/typhoon.png');
+    default: return null;
   }
 }
 
@@ -73,8 +77,8 @@ function getEarthquakeColor(mag: number): string {
 function getWeatherColor(severity: string): string {
   const s = severity.toLowerCase();
   if (s === 'emergency' || s === 'extreme') return "#8B0000";
-  if (s === 'severe'    || s === 'warning') return "#D62828";
-  if (s === 'watch'     || s === 'moderate') return "#E07B39";
+  if (s === 'severe' || s === 'warning') return "#D62828";
+  if (s === 'watch' || s === 'moderate') return "#E07B39";
   return "#F9A825";
 }
 
@@ -82,8 +86,8 @@ function formatTime(timestamp: string): string {
   try {
     const date = new Date(timestamp);
     const diffMinutes = Math.floor((Date.now() - date.getTime()) / 60000);
-    if (diffMinutes < 1)    return "Just now";
-    if (diffMinutes < 60)   return `${diffMinutes}m ago`;
+    if (diffMinutes < 1) return "Just now";
+    if (diffMinutes < 60) return `${diffMinutes}m ago`;
     if (diffMinutes < 1440) return `${Math.floor(diffMinutes / 60)}h ago`;
     return date.toLocaleDateString("en-PH", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   } catch { return "Recently"; }
@@ -101,21 +105,50 @@ function haversineDistance(lat1: number, lon1: number, lat2: number, lon2: numbe
 // ── Provider ───────────────────────────────────────────────────────────────
 
 export const AlertsProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [alerts, setAlerts]               = useState<AlertItem[]>([]);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [filteredAlerts, setFilteredAlerts] = useState<AlertItem[]>([]);
-  const [loading, setLoading]             = useState(true);
-  const [mode, setMode]                   = useState<'demo' | 'live'>('live');
-  const [userLocation, setUserLocation]   = useState<{ lat: number; lng: number } | null>(null);
-  const [lastRefresh, setLastRefresh]     = useState<Date | null>(null);
-  const [liveError, setLiveError]         = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [mode, setMode] = useState<'demo' | 'live'>('live');
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [sortMode, setSortMode] = useState<'date' | 'severity' | 'distance'>('severity');
 
   const topAlerts = alerts.slice(0, 3);
+
+  // ── Sorting Logic ────────────────────────────────────────────────────────
+  const sortAlerts = useCallback((items: AlertItem[], mode: 'date' | 'severity' | 'distance') => {
+    return [...items].sort((a, b) => {
+      switch (mode) {
+        case 'date':
+          return b.timestamp - a.timestamp;
+        case 'distance':
+          if (a.distance !== undefined && b.distance !== undefined) return a.distance - b.distance;
+          if (a.distance !== undefined) return -1;
+          if (b.distance !== undefined) return 1;
+          return 0;
+        case 'severity':
+        default:
+          const aSev = SEVERITY_ORDER[a.level.toLowerCase()] || 0;
+          const bSev = SEVERITY_ORDER[b.level.toLowerCase()] || 0;
+          if (aSev !== bSev) return bSev - aSev;
+          // Sub-sort by distance then date
+          if (a.distance !== undefined && b.distance !== undefined) return a.distance - b.distance;
+          return b.timestamp - a.timestamp;
+      }
+    });
+  }, []);
+
+  // Update filteredAlerts whenever alerts OR sortMode changes
+  useEffect(() => {
+    setFilteredAlerts(sortAlerts(alerts, sortMode));
+  }, [alerts, sortMode, sortAlerts]);
 
   // ── Get user location ────────────────────────────────────────────────────
   const getUserLocation = useCallback(async (): Promise<{ lat: number; lng: number }> => {
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") throw new Error("Permission denied");
+      if (status !== "granted") throw new Error("Location access is required for real-time alerts.");
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       const result = { lat: loc.coords.latitude, lng: loc.coords.longitude };
       setUserLocation(result);
@@ -137,24 +170,26 @@ export const AlertsProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         `https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson` +
         `&minmagnitude=3.5&minlatitude=4&maxlatitude=21` +
         `&minlongitude=116&maxlongitude=127&limit=20&orderby=time`;
-      const usgsRes  = await fetch(usgsUrl);
+      const usgsRes = await fetch(usgsUrl);
       const usgsData = await usgsRes.json();
 
       const earthquakeAlerts: AlertItem[] = (usgsData.features || []).map((f: any) => {
-        const p   = f.properties;
+        const p = f.properties;
         const [lng, lat] = f.geometry.coordinates;
         const mag = p.mag ?? 0;
+        const ts = new Date(p.time).getTime();
         return {
-          id:             `usgs_${f.id}`,
-          type:           "earthquake" as AlertType,
-          level:          getEarthquakeLevel(mag),
-          title:          `M${mag.toFixed(1)} Earthquake - ${p.place}`,
-          desc:           `Depth: ${(f.geometry.coordinates[2] ?? 0).toFixed(1)} km • ${p.place}`,
-          time:           formatTime(new Date(p.time).toISOString()),
-          color:          getEarthquakeColor(mag),
-          icon:           getTypeIcon('earthquake'),
-          raw:            f,
-          distance:       haversineDistance(loc.lat, loc.lng, lat, lng),
+          id: `usgs_${f.id}`,
+          type: "earthquake" as AlertType,
+          level: getEarthquakeLevel(mag),
+          title: `M${mag.toFixed(1)} Earthquake - ${p.place}`,
+          desc: `Depth: ${(f.geometry.coordinates[2] ?? 0).toFixed(1)} km • ${p.place}`,
+          time: formatTime(new Date(p.time).toISOString()),
+          timestamp: ts,
+          color: getEarthquakeColor(mag),
+          icon: getTypeIcon('earthquake'),
+          raw: f,
+          distance: haversineDistance(loc.lat, loc.lng, lat, lng),
           isLocationBased: true,
         };
       });
@@ -165,47 +200,42 @@ export const AlertsProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         const owmUrl =
           `https://api.openweathermap.org/data/3.0/onecall?` +
           `lat=${loc.lat}&lon=${loc.lng}&exclude=minutely,hourly,daily&appid=${OPENWEATHER_API_KEY}`;
-        const owmRes  = await fetch(owmUrl);
+        const owmRes = await fetch(owmUrl);
         const owmData = await owmRes.json();
 
         if (owmData.alerts?.length) {
           weatherAlerts = owmData.alerts.map((alert: any, i: number) => {
             const desc = alert.description?.toLowerCase() ?? '';
             let type: AlertType = 'storm';
-            if (desc.includes('flood'))                        type = 'flood';
+            if (desc.includes('flood')) type = 'flood';
             else if (desc.includes('typhoon') || desc.includes('tropical')) type = 'typhoon';
-            else if (desc.includes('fire'))                    type = 'fire';
-            else if (desc.includes('rain'))                    type = 'rain';
+            else if (desc.includes('fire')) type = 'fire';
+            else if (desc.includes('rain')) type = 'rain';
+            const ts = alert.start * 1000;
             return {
-              id:             `owm_${i}_${alert.start}`,
+              id: `owm_${i}_${alert.start}`,
               type,
-              level:          'WARNING',
-              title:          alert.event,
-              desc:           alert.description?.substring(0, 180) ?? '',
-              time:           formatTime(new Date(alert.start * 1000).toISOString()),
-              color:          getWeatherColor('warning'),
-              icon:           getTypeIcon(type),
-              raw:            alert,
+              level: 'WARNING',
+              title: alert.event,
+              desc: alert.description?.substring(0, 180) ?? '',
+              time: formatTime(new Date(ts).toISOString()),
+              timestamp: ts,
+              color: getWeatherColor('warning'),
+              icon: getTypeIcon(type),
+              raw: alert,
               isLocationBased: true,
             };
           });
         }
       }
 
-      const all = [...earthquakeAlerts, ...weatherAlerts].sort((a, b) => {
-        const aDiff = SEVERITY_ORDER[a.level.toLowerCase()] || 0;
-        const bDiff = SEVERITY_ORDER[b.level.toLowerCase()] || 0;
-        if (aDiff !== bDiff) return bDiff - aDiff;
-        if (a.distance && b.distance) return a.distance - b.distance;
-        return 0;
-      });
-
+      const all = [...earthquakeAlerts, ...weatherAlerts];
       setAlerts(all);
-      setFilteredAlerts(all);
+      setFilteredAlerts(sortAlerts(all, sortMode));
       setLastRefresh(new Date());
     } catch (e) {
-      console.error("Live load error:", e);
-      setLiveError("Could not fetch live data. Check your connection.");
+      console.log("Issue retrieving live updates:", e);
+      setLiveError("Something went wrong. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -222,42 +252,38 @@ export const AlertsProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       const earthquakeAlerts: AlertItem[] = mockAlertsData.earthquakes
         .filter((eq: any) => eq.magnitude >= 3.5)
         .map((eq: any) => ({
-          id:             `eq_${eq.id}`,
-          type:           "earthquake" as AlertType,
-          level:          getEarthquakeLevel(eq.magnitude),
-          title:          `M${eq.magnitude.toFixed(1)} Earthquake - ${eq.location}`,
-          desc:           `Depth: ${eq.depth.toFixed(1)} km • ${eq.location}`,
-          time:           formatTime(eq.timestamp),
-          color:          getEarthquakeColor(eq.magnitude),
-          icon:           getTypeIcon('earthquake'),
-          raw:            eq,
-          distance:       haversineDistance(loc.lat, loc.lng, eq.latitude, eq.longitude),
+          id: `eq_${eq.id}`,
+          type: "earthquake" as AlertType,
+          level: getEarthquakeLevel(eq.magnitude),
+          title: `M${eq.magnitude.toFixed(1)} Earthquake - ${eq.location}`,
+          desc: `Depth: ${eq.depth.toFixed(1)} km • ${eq.location}`,
+          time: formatTime(eq.timestamp),
+          timestamp: new Date(eq.timestamp).getTime(),
+          color: getEarthquakeColor(eq.magnitude),
+          icon: getTypeIcon('earthquake'),
+          raw: eq,
+          distance: haversineDistance(loc.lat, loc.lng, eq.latitude, eq.longitude),
           isLocationBased: true,
         }));
 
       const weatherAlerts: AlertItem[] = mockAlertsData.weatherAlerts.map((alert: any) => ({
-        id:             alert.id,
-        type:           alert.type as AlertType,
-        level:          alert.severity.toUpperCase(),
-        title:          alert.title,
-        desc:           alert.description.substring(0, 180),
-        time:           formatTime(alert.effective),
-        color:          getWeatherColor(alert.severity),
-        icon:           getTypeIcon(alert.type as AlertType),
-        raw:            alert,
+        id: alert.id,
+        type: alert.type as AlertType,
+        level: alert.severity.toUpperCase(),
+        title: alert.title,
+        desc: alert.description.substring(0, 180),
+        time: formatTime(alert.effective),
+        timestamp: new Date(alert.effective).getTime(),
+        color: getWeatherColor(alert.severity),
+        icon: getTypeIcon(alert.type as AlertType),
+        raw: alert,
         isLocationBased: true,
       }));
 
-      const all = [...earthquakeAlerts, ...weatherAlerts].sort((a, b) => {
-        const aDiff = SEVERITY_ORDER[a.level.toLowerCase()] || 0;
-        const bDiff = SEVERITY_ORDER[b.level.toLowerCase()] || 0;
-        if (aDiff !== bDiff) return bDiff - aDiff;
-        if (a.distance && b.distance) return a.distance - b.distance;
-        return 0;
-      });
+      const all = [...earthquakeAlerts, ...weatherAlerts];
 
       setAlerts(all);
-      setFilteredAlerts(all);
+      setFilteredAlerts(sortAlerts(all, sortMode));
       setLastRefresh(new Date());
     } catch (e) {
       console.error("Demo load error:", e);
@@ -311,6 +337,8 @@ export const AlertsProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         topAlerts,
         lastRefresh,
         liveError,
+        sortMode,
+        setSortMode,
         refresh,
       }}
     >
@@ -324,3 +352,5 @@ export const useAlerts = (): AlertsContextType => {
   if (!context) throw new Error('useAlerts must be used within AlertsProvider');
   return context;
 };
+
+export default AlertsProvider;

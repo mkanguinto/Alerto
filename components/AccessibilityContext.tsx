@@ -26,7 +26,7 @@ const defaultValue: AccessibilityContextType = {
     { id: 'location', label: 'Location Services', icon: 'location', enabled: false },
   ],
   setInputModes: () => {},
-  textSizeMultiplier: 1,
+  textSizeMultiplier: 1.05,
   setTextSizeMultiplier: () => {},
   isLoading: true,
   isLocationEnabled: false,
@@ -36,7 +36,7 @@ const AccessibilityContext = createContext<AccessibilityContextType>(defaultValu
 
 export function AccessibilityProvider({ children }: { children: React.ReactNode }) {
   const [inputModes, setInputModes] = useState<InputMode[]>(defaultValue.inputModes);
-  const [textSizeMultiplier, setTextSizeMultiplier] = useState(1);
+  const [textSizeMultiplier, setTextSizeMultiplier] = useState(1.05);
   const [isLoading, setIsLoading] = useState(true);
 
   const isLocationEnabled = inputModes.find(m => m.id === 'location')?.enabled ?? false;

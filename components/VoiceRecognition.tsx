@@ -86,7 +86,7 @@ export function VoiceRecognition({
     const recognizedKeyword = recognizeKeyword(spokenText);
     if (recognizedKeyword) {
       const results = getResultsForKeyword(recognizedKeyword);
-      await ExpoSpeech.speak(`Found results for ${recognizedKeyword}`, {
+      await ExpoSpeech.speak(`Searching for ${recognizedKeyword}`, {
         language: 'en',
         rate: 0.9,
       });
@@ -97,9 +97,19 @@ export function VoiceRecognition({
   });
 
   useSpeechRecognitionEvent('error', (event) => {
-    console.error('Speech error:', event.error);
     setListening(false);
-    setStatusText('Error. Please try again.');
+    if (event.error === 'no-speech' || event.error === 'speech-timeout') {
+      setStatusText('no voice detected, please try again');
+    } else {
+      console.error('Speech error:', event.error);
+      setStatusText('Error. Please try again.');
+    }
+    stopPulse();
+  });
+
+  useSpeechRecognitionEvent('nomatch', () => {
+    setListening(false);
+    setStatusText('no voice detected, please try again');
     stopPulse();
   });
 
@@ -138,9 +148,14 @@ function recognizeKeyword(spoken: string): string | null {
   if (Object.keys(EVACUATION_KEYWORDS).some(k => lower.includes(k))) 
     return 'evacuation centers';
 
-  // Disaster alert types — check these LAST so "evacuation" doesn't false-match "fire"
+  // Disaster alert types
   for (const [keyword, type] of Object.entries(ALERT_TYPE_KEYWORDS)) {
     if (lower.includes(keyword)) return type;
+  }
+
+  // Generic Search
+  if (lower.startsWith("search for ") || lower.startsWith("find ")) {
+    return lower.replace(/^(search for |find )/, "");
   }
 
   return null;
@@ -148,18 +163,28 @@ function recognizeKeyword(spoken: string): string | null {
 
   function getResultsForKeyword(keyword: string): VoiceResult[] {
     const results: VoiceResult[] = [];
-if (keyword === 'emergency hotlines') { 
-  results.push({ ...HOTLINE_KEYWORDS['emergency hotlines'] }); 
-  return results; 
-}    if (keyword === 'go-bag checklist') { results.push(CHECKLIST_KEYWORDS['go-bag checklist']); return results; }
+    
+    if (keyword === 'emergency hotlines') { 
+      results.push({ ...HOTLINE_KEYWORDS['emergency hotlines'] }); 
+      return results; 
+    }
+    
+    if (keyword === 'go-bag checklist') { 
+      results.push(CHECKLIST_KEYWORDS['go-bag checklist']); 
+      return results; 
+    }
+    
     if (keyword === 'evacuation centers') {
       results.push(EVACUATION_KEYWORDS['evacuation centers']);
-      nearestCenters.slice(0, 2).forEach(center => {
+      nearestCenters.forEach(center => {
         results.push({ type: 'center', id: center.id, title: center.name, desc: center.type || 'Evacuation Center', icon: '🏫', source: 'Nearest Centers' });
       });
       return results;
     }
+
     const keywordLower = keyword.toLowerCase();
+
+    // Search alerts
     allAlerts.filter(alert =>
       alert.title.toLowerCase().includes(keywordLower) ||
       alert.desc.toLowerCase().includes(keywordLower) ||
@@ -168,9 +193,21 @@ if (keyword === 'emergency hotlines') {
       results.push({
         type: 'alert', id: alert.id, title: alert.title, desc: alert.desc,
         icon: alert.type === 'typhoon' ? '🌀' : alert.type === 'earthquake' ? '🌍' : '🔥',
-        source: `${alert.type} Alert`, color: alert.color
+        source: `${alert.type.toUpperCase()} ALERT`, color: alert.color
       });
     });
+
+    // If no specific results, return a general search result
+    if (results.length === 0) {
+      results.push({
+        type: 'alert',
+        id: 'external-search',
+        title: `Search for "${keyword}"`,
+        desc: 'Checking for relevant emergency updates...',
+        icon: '🔍'
+      });
+    }
+
     return results;
   }
 

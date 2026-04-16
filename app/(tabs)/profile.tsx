@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { Alert, FlatList, Image, Linking, Modal, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useAccessibility } from '../../components/AccessibilityContext';
 import { auth, db } from '../../firebaseConfig';
+import { LoadingScreen } from '../../components/LoadingScreen';
 
 // Import accessibility icons
 // Remove the import lines and use require inside the component
@@ -64,6 +65,7 @@ export default function Profile() {
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [loading, setLoading] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   // Use global accessibility context
   const { inputModes, setInputModes, textSizeMultiplier, setTextSizeMultiplier } = useAccessibility();
@@ -104,8 +106,16 @@ export default function Profile() {
   const [showCallModal, setShowCallModal] = useState(false);
 
   useEffect(() => {
-    loadUserData();
-    loadEmergencyContacts();
+    async function init() {
+      try {
+        await Promise.all([loadUserData(), loadEmergencyContacts()]);
+      } catch (error) {
+        console.log("❌ Error initializing profile:", error);
+      } finally {
+        setInitialLoading(false);
+      }
+    }
+    init();
   }, []);
 
   const loadUserData = async () => {
@@ -161,8 +171,8 @@ export default function Profile() {
       }, { merge: true });
       Alert.alert('Success', 'Profile updated successfully');
       setIsEditing(false);
-    } catch (error: any) {
-      Alert.alert('Error', error.message);
+    } catch (error) {
+      Alert.alert('Notice', 'Could not save your profile. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -179,7 +189,7 @@ export default function Profile() {
             await signOut(auth);
             router.replace('/(auth)/login');
           } catch {
-            Alert.alert('Error', 'Failed to logout. Please try again.');
+            Alert.alert('Notice', 'Failed to logout. Please try again.');
           }
         }
       }
@@ -195,7 +205,7 @@ export default function Profile() {
 
   const addEmergencyContact = async () => {
     if (!newContact.name || !newContact.phone) {
-      Alert.alert('Error', 'Please fill in name and phone number');
+      Alert.alert('Notice', 'Please fill in name and phone number');
       return;
     }
     const updatedContacts = [
@@ -217,7 +227,7 @@ export default function Profile() {
   const updateEmergencyContact = async () => {
     if (!editingContact) return;
     if (!editingContact.name || !editingContact.phone) {
-      Alert.alert('Error', 'Please fill in name and phone number');
+      Alert.alert('Notice', 'Please fill in name and phone number');
       return;
     }
     const updatedContacts = emergencyContacts.map(c =>
@@ -305,6 +315,13 @@ export default function Profile() {
       />
     </View>
   );
+
+  if (initialLoading) {
+    return <LoadingScreen
+      message="Loading your profile..."
+      subMessage="Syncing your settings and contacts"
+    />;
+  }
 
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
@@ -424,7 +441,7 @@ export default function Profile() {
 
       {/* Accessibility Section */}
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Accessibility</Text>
+        <Text style={styles.sectionTitle}>Accessibility Controls</Text>
       </View>
 
       <View style={styles.inputModesContainer}>
@@ -459,7 +476,7 @@ export default function Profile() {
               <Text style={styles.sliderLabelText}>XS</Text>
               <Text style={styles.sliderLabelText}>Small</Text>
               <Text style={styles.sliderLabelText}>Normal</Text>
-              <Text style={styles.sliderLabelText}>Larger</Text>
+              <Text style={styles.sliderLabelText}>Large</Text>
               <Text style={styles.sliderLabelText}>XL</Text>
             </View>
 
@@ -472,7 +489,13 @@ export default function Profile() {
                 onValueChange={(value: number) => {
                   const multiplier = 0.8 + value * 0.125;
                   setTextSizeMultiplier(multiplier);
-                  setLargeTextEnabled(multiplier > 1);
+                  setLargeTextEnabled(multiplier > 1.05);
+
+                  // Sync with global inputModes so the switch flips
+                  const updatedModes = inputModes.map(m =>
+                    m.id === 'largeText' ? { ...m, enabled: multiplier > 1.05 } : m
+                  );
+                  setInputModes(updatedModes);
                 }}
                 step={1}
                 minimumTrackTintColor="#D62828"
@@ -547,7 +570,7 @@ export default function Profile() {
                   style={styles.emergencyCallButton}
                   onPress={async () => {
                     if (!selectedContactForCall?.phone) {
-                      Alert.alert('Error', 'No phone number available.');
+                      Alert.alert('Notice', 'No phone number available.');
                       return;
                     }
                     // Remove any non-dialable characters (keep digits, '+')
@@ -561,7 +584,7 @@ export default function Profile() {
                         Alert.alert('Unsupported', 'This device cannot make phone calls.');
                       }
                     } catch (error) {
-                      Alert.alert('Error', 'Could not open the phone dialer.');
+                      Alert.alert('Notice', 'Could not open the phone dialer.');
                     }
                     setShowCallModal(false);
                   }}
@@ -650,10 +673,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     marginHorizontal: 16,
     marginBottom: 20,
-    borderRadius: 16,
+    borderRadius: 24,
     padding: 16,
-    borderWidth: 1.5,
-    borderColor: '#E5E5EA',
+    borderWidth: 1,
+    borderColor: '#F0F0F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 3,
   },
   profileRow: { flexDirection: 'row', alignItems: 'center' },
   avatarContainer: { marginRight: 14 },
@@ -686,13 +714,13 @@ const styles = StyleSheet.create({
   saveEditText: { fontSize: 13, color: '#FFF', fontWeight: '500' },
 
   // Section Header
-  sectionHeader: { 
-    paddingHorizontal: 20, 
-    paddingTop: 20, 
+  sectionHeader: {
+    paddingHorizontal: 20,
+    paddingTop: 20,
     paddingBottom: 12,
     backgroundColor: '#F7F7F7',
   },
-  sectionLabelRow: { 
+  sectionLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -715,10 +743,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     marginHorizontal: 16,
     marginBottom: 20,
-    borderRadius: 16,
+    borderRadius: 24,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#E5E5EA',
+    borderColor: '#F0F0F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
   },
   inputModeItem: {
     flexDirection: 'row',
@@ -771,11 +804,16 @@ const styles = StyleSheet.create({
   // Add contact form
   addContactForm: {
     backgroundColor: '#FFF',
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 14,
+    borderRadius: 24,
+    padding: 18,
+    marginBottom: 16,
     borderWidth: 1,
-    borderColor: '#E5E5EA',
+    borderColor: '#F0F0F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
   },
   addContactInput: {
     backgroundColor: '#F2F2F7',
@@ -812,11 +850,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 8,
+    borderRadius: 20,
+    padding: 16,
+    marginBottom: 12,
     borderWidth: 1,
-    borderColor: '#E5E5EA',
+    borderColor: '#F0F0F0',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
   },
   contactAvatar: {
     width: 50,

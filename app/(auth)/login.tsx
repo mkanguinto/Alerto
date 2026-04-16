@@ -15,13 +15,10 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { useRouter } from "expo-router";
-import { signInWithEmailAndPassword, GoogleAuthProvider, signInWithCredential } from "firebase/auth";
 import { auth } from "../../firebaseConfig";
-import * as Google from 'expo-auth-session/providers/google';
-import * as WebBrowser from 'expo-web-browser';
-import { makeRedirectUri } from 'expo-auth-session';
+import { signInWithEmailAndPassword } from "firebase/auth";
 
-WebBrowser.maybeCompleteAuthSession();
+
 
 const SIREN_IMAGE_1 = require("../../assets/images/siren1.png");
 
@@ -35,29 +32,7 @@ export default function Login() {
 
   const shakeAnim = useRef(new Animated.Value(0)).current;
 
-  // Configure Google Sign-In for Expo
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    clientId: '374289377107-r10eqtmhou2fmphrargblbm2508tu324.apps.googleusercontent.com',
-  });
 
-  // Handle Google Sign-In response
-  useEffect(() => {
-    if (response?.type === 'success') {
-      const { id_token } = response.params;
-      const credential = GoogleAuthProvider.credential(id_token);
-      signInWithCredential(auth, credential)
-        .then(() => {
-          router.replace("/(tabs)/dashboard");
-        })
-        .catch((error) => {
-          console.error("Firebase sign-in error:", error);
-          Alert.alert("Google Login Failed", error.message);
-        });
-    } else if (response?.type === 'error') {
-      console.error("Google auth error:", response.error);
-      Alert.alert("Google Login Failed", response.error?.message || "Something went wrong");
-    }
-  }, [response]);
 
   function shake() {
     Animated.sequence([
@@ -69,18 +44,11 @@ export default function Login() {
     ]).start();
   }
 
-  async function handleGoogleLogin() {
-    try {
-      await promptAsync();
-    } catch (error: any) {
-      console.error("Google login error:", error);
-      Alert.alert("Google Login Failed", error.message);
-    }
-  }
+
 
   async function handleLogin() {
     if (!email || !password) {
-      Alert.alert("Error", "Please fill in all fields");
+      Alert.alert("Notice", "Please fill in all fields");
       shake();
       return;
     }
@@ -102,7 +70,7 @@ export default function Login() {
       } else if (error.code === "auth/too-many-requests") {
         Alert.alert("Login Failed", "Too many failed attempts. Please try again later.");
       } else {
-        Alert.alert("Login Failed", error.message || "Something went wrong. Please try again.");
+        Alert.alert("Login Failed", "Something went wrong. Please try again.");
       }
     } finally {
       setLoading(false);
@@ -153,12 +121,7 @@ export default function Login() {
               editable={!loading}
             />
 
-            <TouchableOpacity 
-              style={styles.forgotWrap}
-              onPress={() => Alert.alert("Reset Password", "Password reset feature coming soon!")}
-            >
-              <Text style={styles.forgotText}>Forgot password?</Text>
-            </TouchableOpacity>
+
 
             <TouchableOpacity
               style={[styles.primaryBtn, loading && styles.btnDisabled]}
@@ -202,17 +165,11 @@ const styles = StyleSheet.create({
   formTitle: { fontSize: 22, fontWeight: "600", color: "#0D0D0D", marginBottom: 22 },
   input: { width: "100%", height: 52, borderWidth: 1.5, borderColor: "#E0E0E0", borderRadius: 10, paddingHorizontal: 16, fontSize: 14, color: "#0D0D0D", backgroundColor: "#FAFAFA", marginBottom: 14 },
   inputFocused: { borderColor: "#D62828", backgroundColor: "#FFFFFF" },
-  forgotWrap: { alignSelf: "flex-end", marginBottom: 20, marginTop: -4 },
-  forgotText: { fontSize: 12, color: "#888888" },
+
   primaryBtn: { width: "100%", height: 52, backgroundColor: "#D62828", borderRadius: 12, alignItems: "center", justifyContent: "center" },
   primaryBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 16, letterSpacing: 0.5 },
   btnDisabled: { opacity: 0.6 },
-  dividerRow: { flexDirection: "row", alignItems: "center", width: "100%", marginBottom: 20 },
-  dividerLine: { flex: 1, height: 1, backgroundColor: "#E0E0E0" },
-  dividerText: { fontSize: 12, color: "#AAAAAA", marginHorizontal: 12 },
-  googleBtn: { width: "100%", height: 52, borderWidth: 1.5, borderColor: "#E0E0E0", borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "#FAFAFA", flexDirection: "row", gap: 10, marginBottom: 36 },
-  googleIcon: { fontSize: 18, fontWeight: "900", color: "#D62828" },
-  googleBtnText: { fontSize: 14, fontWeight: "700", color: "#333333" },
+
   switchRow: { flexDirection: "row", alignItems: "center" },
   switchText: { fontSize: 13, color: "#888888" },
   switchLink: { fontSize: 13, fontWeight: "700", color: "#D62828" },

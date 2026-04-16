@@ -9,6 +9,7 @@ import { createContext, useEffect, useRef, useState } from 'react';
 import { AccessibilityProvider } from '../components/AccessibilityContext';
 import "../firebaseConfig";
 import { auth } from '../firebaseConfig';
+import { AlertsProvider } from './AlertsContext';
 import { fetchAndSaveEarthquakes } from "../services/earthquakeService";
 import { fetchAndSaveTyphoons } from "../services/typhoonService";
 
@@ -109,6 +110,7 @@ export default function RootLayout() {
       }
     }
   return (
+    <AlertsProvider>
     <AccessibilityProvider>
       <LocationContext.Provider value={{ location, latitude, longitude }}>
         <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
@@ -123,5 +125,6 @@ export default function RootLayout() {
         </ThemeProvider>
       </LocationContext.Provider>
     </AccessibilityProvider>
+    </AlertsProvider>
   );
 }

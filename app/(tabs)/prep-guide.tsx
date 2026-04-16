@@ -1,9 +1,10 @@
 import { Ionicons, MaterialIcons } from "@expo/vector-icons";
-import { ResizeMode, Video } from "expo-av";
+import { useVideoPlayer, VideoView } from "expo-video";
 import { useRouter } from "expo-router";
-import React, { useRef, useState } from "react";
+import { getStorage, ref, getDownloadURL } from "firebase/storage";
+import * as Speech from "expo-speech";
+import React, { useState, useEffect } from "react";
 import {
-  ActivityIndicator,
   Dimensions,
   Modal,
   Image as RNImage,
@@ -11,80 +12,147 @@ import {
   ScrollView,
   StyleSheet,
   TouchableOpacity,
-  View
+  View,
+  Alert
 } from "react-native";
-import { useAccessibility } from "../../components/AccessibilityContext"; // 👈 ADD THIS IMPORT
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useAccessibility } from "../../components/AccessibilityContext";
+import { GoBagVoiceControl } from "../../components/GoBagVoiceControl";
 import ScaledText from "../ScaledText";
+import { LoadingScreen } from "../../components/LoadingScreen";
+
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
-// ─── Go-Bag Data ─────────────────────────────────────────────────────────────
-const GO_BAG_SECTIONS = [
-  {
-    id: "water",
-    icon: "water-outline",
-    name: "Water & Food",
-    items: [
-      "3-day water supply (1 liter/person/day)",
-      "Non-perishable food (3-day supply)",
-      "Manual can opener & utensils",
-    ],
-  },
-  {
-    id: "docs",
-    icon: "document-text-outline",
-    name: "Documents & Cash",
-    items: [
-      "Government IDs & birth certificates (copies)",
-      "Insurance documents",
-      "Emergency contact list",
-      "Cash (small bills)",
-    ],
-  },
-  {
-    id: "medical",
-    icon: "medkit-outline",
-    name: "First Aid & Medicines",
-    items: [
-      "First aid kit",
-      "Prescription medicines (7-day supply)",
-      "Face masks & alcohol wipes",
-      "Personal hygiene items",
-    ],
-  },
-  {
-    id: "tools",
-    icon: "flashlight-outline",
-    name: "Tools & Safety",
-    items: [
-      "Flashlight with extra batteries",
-      "Battery-powered radio",
-      "Whistle & multi-tool",
-      "Waterproof bags",
-    ],
-  },
-  {
-    id: "clothes",
-    icon: "shirt-outline",
-    name: "Clothing & Shelter",
-    items: [
-      "Change of clothes per person",
-      "Rain poncho & sturdy shoes",
-      "Emergency blanket",
-    ],
-  },
-  {
-    id: "comms",
-    icon: "battery-charging-outline",
-    name: "Power & Communication",
-    items: [
-      "Fully charged power bank",
-      "Phone charger & cables",
-      "Written emergency numbers",
-    ],
-  },
-];
+// ─── Firebase Video URL Helper ────────────────────────────────────────────
 
-const TOTAL_ITEMS = GO_BAG_SECTIONS.reduce((acc, s) => acc + s.items.length, 0);
+
+// ─── Text-to-Speech Manager ───────────────────────────────────────────────
+class SpeechManager {
+  private isSpeaking = false;
+
+  async speak(text: string, rate: number = 1.0): Promise<void> {
+    try {
+      if (this.isSpeaking) {
+        await this.stop();
+        return;
+      }
+
+      this.isSpeaking = true;
+      await Speech.speak(text, {
+        language: "en",
+        pitch: 1.0,
+        rate: rate,
+        onDone: () => {
+          this.isSpeaking = false;
+        },
+        onError: (error) => {
+          console.error("Speech error:", error);
+          this.isSpeaking = false;
+        },
+      });
+    } catch (error) {
+      console.error("Failed to speak:", error);
+      this.isSpeaking = false;
+    }
+  }
+
+  async stop(): Promise<void> {
+    try {
+      await Speech.stop();
+      this.isSpeaking = false;
+    } catch (error) {
+      console.error("Failed to stop speech:", error);
+    }
+  }
+
+  getIsSpeaking(): boolean {
+    return this.isSpeaking;
+  }
+}
+
+const speechManager = new SpeechManager();
+
+// ─── Go-Bag Data ─────────────────────────────────────────────────────────────
+const FAMILY_CHECKLISTS = {
+  parent: [
+    {
+      id: "parent_water",
+      icon: "water-outline",
+      name: "Water & Food",
+      items: ["3-day water supply (1 liter/person/day)", "Non-perishable food (3-day supply)", "Manual can opener & utensils"],
+    },
+    {
+      id: "parent_docs",
+      icon: "document-text-outline",
+      name: "Documents & Cash",
+      items: ["Government IDs & birth certificates (copies)", "Insurance documents", "Emergency contact list", "Cash (small bills)"],
+    },
+    {
+      id: "parent_meds",
+      icon: "medkit-outline",
+      name: "Medical & Health",
+      items: ["First aid kit", "Face masks & alcohol wipes", "Personal hygiene items"],
+    },
+    {
+      id: "parent_tools",
+      icon: "flashlight-outline",
+      name: "Safety & Tools",
+      items: ["Flashlight with extra batteries", "Battery-powered radio", "Whistle & multi-tool", "Waterproof bags"],
+    },
+    {
+      id: "parent_power",
+      icon: "battery-charging-outline",
+      name: "Power & Comms",
+      items: ["Fully charged power bank", "Phone charger & cables", "Written emergency numbers"],
+    },
+  ],
+  elderly: [
+    {
+      id: "elderly_meds",
+      icon: "medkit-outline",
+      name: "Critical Medical",
+      items: ["7-day maintenance medications", "Medical history & contact list", "Prescription copies", "Extra hearing aid batteries"],
+    },
+    {
+      id: "elderly_comfort",
+      icon: "bed-outline",
+      name: "Aid & Comfort",
+      items: ["Extra warm blanket", "Mobility device accessories", "Easy-to-digest food & snacks", "Reading glasses"],
+    },
+    {
+      id: "elderly_safety",
+      icon: "card-outline",
+      name: "Identification",
+      items: ["Medical ID bracelet", "Emergency contact card in pocket"],
+    },
+  ],
+  child: [
+    {
+      id: "child_health",
+      icon: "bandage-outline",
+      name: "Pediatric Needs",
+      items: ["Pediatric medicines (paracetamol, etc.)", "Diapers & baby wipes", "Baby powder & lotion"],
+    },
+    {
+      id: "child_nutrition",
+      icon: "nutrition-outline",
+      name: "Food & Comfort",
+      items: ["Formula or specific snacks", "Favorite comfort toy or blanket", "Bottles & cleaning tools"],
+    },
+    {
+      id: "child_safety",
+      icon: "people-outline",
+      name: "Safe ID",
+      items: ["Child identification tag", "Current photo in bag", "Extra change of simple clothes"],
+    },
+  ],
+};
+
+const MEMBER_TYPES = [
+  { id: 'parent', label: 'Parent', icon: 'person-outline' },
+  { id: 'elderly', label: 'Elderly', icon: 'medical-outline' },
+  { id: 'child', label: 'Child', icon: 'happy-outline' },
+];
 
 // ─── Disaster Data ───────────────────────────────────────────────────────────────
 const DISASTERS = [
@@ -93,12 +161,12 @@ const DISASTERS = [
     label: "Typhoon",
     color: "#1565C0",
     iconColor: "#1565C0",
-    image: require("../../assets/images/typhoon.png"), 
+    image: require("../../assets/images/typhoon.png"),
     bg: "#E3F2FD",
     videos: {
-      BEFORE:"gs://alerto-videos.firebasestorage.app/Before a Typhoon.mp4",
-      DURING: "gs://alerto-videos.firebasestorage.app/During a Typhoon.mp4",
-      AFTER: "gs://alerto-videos.firebasestorage.app/After a Typhoon.mp4",
+      BEFORE: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/Before%20a%20Typhoon.mp4?alt=media&token=150a1aa9-eb8e-42a0-b9d5-8065c01eae38",
+      DURING: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/During%20a%20Typhoon.mp4?alt=media&token=7f79f9c5-2673-425a-bb63-6c4a1eb59bc4",
+      AFTER: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/After%20a%20Typhoon.mp4?alt=media&token=f429735b-0efa-40eb-858d-ba350cbe6d24",
     },
     steps: [
       {
@@ -138,12 +206,12 @@ const DISASTERS = [
     label: "Flood",
     color: "#0277BD",
     iconColor: "#0277BD",
-    image: require("../../assets/images/flood.png"), 
+    image: require("../../assets/images/flood.png"),
     bg: "#E1F5FE",
     videos: {
-      BEFORE: "gs://alerto-videos.firebasestorage.app/Before a Flood.mp4",
-      DURING: "gs://alerto-videos.firebasestorage.app/During a Flood.mp4",
-      AFTER: "gs://alerto-videos.firebasestorage.app/After a Flood.mp4",
+      BEFORE: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/Before%20a%20Flood.mp4?alt=media&token=9f5436b4-e06e-419e-8d6a-7b30d393d930",
+      DURING: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/During%20a%20Flood.mp4?alt=media&token=d08d2119-5d8e-4255-97e6-db10b97e8ff8",
+      AFTER: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/After%20a%20Flood.mp4?alt=media&token=eefa4000-d02b-4976-a435-fad3d8b6c6e2",
     },
     steps: [
       {
@@ -183,12 +251,12 @@ const DISASTERS = [
     label: "Earthquake",
     color: "#4E342E",
     iconColor: "#4E342E",
-    image: require("../../assets/images/earthquake.png"), 
+    image: require("../../assets/images/earthquake.png"),
     bg: "#EFEBE9",
     videos: {
-      BEFORE: "gs://alerto-videos.firebasestorage.app/Before an Earthquake.mp4",
-      DURING: "gs://alerto-videos.firebasestorage.app/During an Earthquake.mp4",
-      AFTER: "gs://alerto-videos.firebasestorage.app/After an Earthquake.mp4",
+      BEFORE: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/Before%20an%20Earthquake.mp4?alt=media&token=d6862e57-613d-41d0-ae33-ca03c6591706",
+      DURING: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/During%20an%20Earthquake.mp4?alt=media&token=8fa9b133-d375-4a41-b6a8-cd660a08b8f8",
+      AFTER: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/After%20an%20Earthquake.mp4?alt=media&token=0736e304-a4db-469c-b5ae-3eb7c0608e43",
     },
     steps: [
       {
@@ -228,12 +296,12 @@ const DISASTERS = [
     label: "Fire",
     color: "#BF360C",
     iconColor: "#BF360C",
-    image: require("../../assets/images/fire.png"), 
+    image: require("../../assets/images/fire.png"),
     bg: "#FBE9E7",
     videos: {
-      BEFORE:"gs//alerto-videos.firebasestorage.app/Before a Fire.mp4",
-      DURING: "gs://alerto-videos.firebasestorage.app/During a Fire.mp4",
-      AFTER:"gs//alerto-videos.firebasestorage.app/After a Fire.mp4",
+      BEFORE: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/Before%20a%20Fire.mp4?alt=media&token=1aae7443-a4fe-4105-9515-caa86253ce6f",
+      DURING: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/During%20a%20Fire.mp4?alt=media&token=9702e44b-1681-4910-b411-a8bcc62ba5e6",
+      AFTER: "https://firebasestorage.googleapis.com/v0/b/alerto-videos.firebasestorage.app/o/After%20a%20Fire.mp4?alt=media&token=b78f27a3-46c0-43de-bca9-fa1943353f30",
     },
     steps: [
       {
@@ -278,26 +346,118 @@ const PHASE_COLORS: Record<string, string> = {
 
 // ─── Go-Bag Checklist Component ───────────────────────────────────────────────
 function GoBagChecklist() {
-  const { textSizeMultiplier } = useAccessibility(); // 👈 ADD THIS
+  const { textSizeMultiplier } = useAccessibility();
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [isOpen, setIsOpen] = useState(false);
+  const [activeProfile, setActiveProfile] = useState<keyof typeof FAMILY_CHECKLISTS>('parent');
 
-  const totalChecked = Object.values(checked).filter(Boolean).length;
-  const progress = TOTAL_ITEMS > 0 ? totalChecked / TOTAL_ITEMS : 0;
+  const currentSections = FAMILY_CHECKLISTS[activeProfile];
+  const activeProfileTotalItems = currentSections.reduce((acc, s) => acc + s.items.length, 0);
+  const activeProfileChecked = currentSections.reduce((acc, section) => {
+    return acc + section.items.filter((_, i) => !!checked[`${section.id}_${i}`]).length;
+  }, 0);
+  const activeProfileProgress = activeProfileTotalItems > 0 ? activeProfileChecked / activeProfileTotalItems : 0;
+
+  // Global Progress Logic
+  const allProfiles = Object.keys(FAMILY_CHECKLISTS) as Array<keyof typeof FAMILY_CHECKLISTS>;
+  let totalItemsAll = 0;
+  let totalCheckedAll = 0;
+
+  allProfiles.forEach(profile => {
+    const sections = FAMILY_CHECKLISTS[profile];
+    sections.forEach(section => {
+      totalItemsAll += section.items.length;
+      section.items.forEach((_, i) => {
+        if (checked[`${section.id}_${i}`]) totalCheckedAll++;
+      });
+    });
+  });
+
+  const overallProgress = totalItemsAll > 0 ? totalCheckedAll / totalItemsAll : 0;
 
   const toggle = (key: string) =>
     setChecked((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const getProgressMessage = () => {
-    if (progress === 1) return "Complete - Your go-bag is ready!";
-    if (progress >= 0.7) return "Almost ready - Keep going!";
-    if (progress >= 0.3) return "Good progress - Continue packing";
-    return "Start packing your emergency go-bag";
+    if (overallProgress === 1) return "Outstanding! All family go-bags are fully prepared.";
+    if (overallProgress >= 0.7) return "Almost there - most items are packed!";
+    if (overallProgress >= 0.3) return "Good progress - keep going!";
+    return "Start packing your family emergency bags";
+  };
+
+  // Persistence
+  useEffect(() => {
+    const loadChecked = async () => {
+      try {
+        const saved = await AsyncStorage.getItem('alerto_gobag_checked');
+        if (saved) setChecked(JSON.parse(saved));
+      } catch (e) {
+        console.error("Failed to load go-bag state", e);
+      }
+    };
+    loadChecked();
+  }, []);
+
+  useEffect(() => {
+    const saveChecked = async () => {
+      try {
+        await AsyncStorage.setItem('alerto_gobag_checked', JSON.stringify(checked));
+      } catch (e) {
+        console.error("Failed to save go-bag state", e);
+      }
+    };
+    if (Object.keys(checked).length > 0) saveChecked();
+  }, [checked]);
+
+  const toggleAll = (action: 'select' | 'deselect') => {
+    const newChecked = { ...checked };
+    currentSections.forEach(section => {
+      section.items.forEach((_, i) => {
+        newChecked[`${section.id}_${i}`] = action === 'select';
+      });
+    });
+    setChecked(newChecked);
+
+    // Voice feedback
+    if (action === 'select') {
+      Speech.speak(`Marking all items in ${activeProfile} bag as ready.`);
+    } else {
+      Speech.speak(`Cleared all items from ${activeProfile} bag.`);
+    }
+  };
+
+  const handleVoiceCommand = (action: 'add' | 'remove', searchTerm: string) => {
+    const term = searchTerm.toLowerCase();
+    let foundKey = "";
+    let foundTitle = "";
+
+    // Search items in current profile
+    for (const section of currentSections) {
+      const idx = section.items.findIndex(item => item.toLowerCase().includes(term));
+      if (idx !== -1) {
+        foundKey = `${section.id}_${idx}`;
+        foundTitle = section.items[idx];
+        break;
+      }
+    }
+
+    if (foundKey) {
+      const isCurrentlyChecked = !!checked[foundKey];
+      if (action === 'add' && isCurrentlyChecked) {
+        Speech.speak(`${foundTitle} is already packed.`);
+      } else if (action === 'remove' && !isCurrentlyChecked) {
+        Speech.speak(`${foundTitle} is not in the bag.`);
+      } else {
+        setChecked(prev => ({ ...prev, [foundKey]: action === 'add' }));
+        Speech.speak(`${action === 'add' ? 'Added' : 'Removed'} ${foundTitle} ${action === 'add' ? 'to' : 'from'} ${activeProfile} checklist.`);
+      }
+    } else {
+      Speech.speak(`Sorry, I couldn't find ${searchTerm} in the ${activeProfile} list.`);
+    }
   };
 
   return (
     <View style={gStyles.container}>
-      {/* Tappable Header — toggles the whole checklist */}
       <TouchableOpacity
         style={gStyles.header}
         onPress={() => setIsOpen((prev) => !prev)}
@@ -308,54 +468,85 @@ function GoBagChecklist() {
             <Ionicons name="briefcase-outline" size={24} color="#D62828" />
           </View>
           <View>
-            {/* 👈 CHANGED TO ScaledText */}
             <ScaledText variant="body" style={gStyles.title}>Emergency Go-Bag</ScaledText>
-            <ScaledText variant="caption" style={gStyles.subtitle}>Essentials for any disaster</ScaledText>
+            <ScaledText variant="caption" style={gStyles.subtitle}>Personalized checklists for family</ScaledText>
           </View>
         </View>
         <View style={gStyles.headerRight}>
-          <View style={gStyles.progressCircle}>
-            {/* 👈 CHANGED TO ScaledText */}
-            <ScaledText variant="button" style={gStyles.progressPercent}>{Math.round(progress * 100)}%</ScaledText>
-            <ScaledText variant="caption" style={gStyles.progressLabel}>Ready</ScaledText>
-          </View>
-          <MaterialIcons
-            name={isOpen ? "keyboard-arrow-up" : "keyboard-arrow-down"}
-            size={24}
-            color="#999"
+          <GoBagVoiceControl
+            onCommand={handleVoiceCommand}
+            activeProfile={activeProfile}
           />
+          <View style={gStyles.progressCircle}>
+            <ScaledText variant="button" style={gStyles.progressPercent}>{Math.round(overallProgress * 100)}%</ScaledText>
+          </View>
         </View>
       </TouchableOpacity>
 
-      {/* Progress bar — always visible */}
+      <View style={gStyles.profileSwitcher}>
+        {MEMBER_TYPES.map((type) => (
+          <TouchableOpacity
+            key={type.id}
+            style={[
+              gStyles.profileTab,
+              activeProfile === type.id && gStyles.profileTabActive
+            ]}
+            onPress={() => setActiveProfile(type.id as any)}
+          >
+            <Ionicons
+              name={type.icon as any}
+              size={14}
+              color={activeProfile === type.id ? "#FFF" : "#666"}
+            />
+            <ScaledText
+              variant="label"
+              style={[
+                gStyles.profileTabText,
+                activeProfile === type.id && gStyles.profileTabTextActive
+              ]}
+            >
+              {type.label}
+            </ScaledText>
+          </TouchableOpacity>
+        ))}
+      </View>
+
       <View style={gStyles.progressSection}>
         <View style={gStyles.progressTrack}>
-          <View style={[gStyles.progressFill, { width: `${progress * 100}%` as any }]} />
+          <View style={[gStyles.progressFill, { width: `${overallProgress * 100}%` as any }]} />
         </View>
-        {/* 👈 CHANGED TO ScaledText */}
         <ScaledText variant="caption" style={gStyles.progressMessage}>{getProgressMessage()}</ScaledText>
       </View>
 
-      {/* Expanded content */}
       {isOpen && (
-        <>
-          {/* All items, grouped by section label */}
-          {GO_BAG_SECTIONS.map((section, sIdx) => (
+        <View style={{ backgroundColor: "#F9F9F9" }}>
+          {currentSections.map((section, sIdx) => (
             <View
               key={section.id}
               style={[
                 gStyles.section,
-                sIdx === GO_BAG_SECTIONS.length - 1 && gStyles.sectionLast,
+                sIdx === currentSections.length - 1 && gStyles.sectionLast,
               ]}
             >
-              {/* Section label row */}
               <View style={gStyles.sectionHeader}>
-                <Ionicons name={section.icon as any} size={16} color="#D62828" />
-                {/* 👈 CHANGED TO ScaledText */}
-                <ScaledText variant="label" style={gStyles.sectionName}>{section.name}</ScaledText>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name={section.icon as any} size={16} color="#D62828" />
+                  <ScaledText variant="label" style={gStyles.sectionName}>{section.name}</ScaledText>
+                </View>
+
+                {/* Select All on the right side of the first section header */}
+                {sIdx === 0 && (
+                  <TouchableOpacity
+                    onPress={() => toggleAll(activeProfileProgress === 1 ? 'deselect' : 'select')}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  >
+                    <ScaledText variant="caption" style={gStyles.selectAllTextSection}>
+                      {activeProfileProgress === 1 ? "Deselect All" : "Select All"}
+                    </ScaledText>
+                  </TouchableOpacity>
+                )}
               </View>
 
-              {/* Items */}
               {section.items.map((item, i) => {
                 const key = `${section.id}_${i}`;
                 const isChecked = !!checked[key];
@@ -369,7 +560,6 @@ function GoBagChecklist() {
                     <View style={[gStyles.checkbox, isChecked && gStyles.checkboxChecked]}>
                       {isChecked && <Ionicons name="checkmark" size={14} color="#FFF" />}
                     </View>
-                    {/* 👈 CHANGED TO ScaledText */}
                     <ScaledText
                       variant="label"
                       style={[gStyles.itemText, isChecked && gStyles.itemTextChecked]}
@@ -381,7 +571,7 @@ function GoBagChecklist() {
               })}
             </View>
           ))}
-        </>
+        </View>
       )}
     </View>
   );
@@ -390,13 +580,15 @@ function GoBagChecklist() {
 const gStyles = StyleSheet.create({
   container: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 20,
+    borderRadius: 24,
     marginBottom: 20,
     overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "#F0F0F0",
     shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
+    shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.05,
-    shadowRadius: 8,
+    shadowRadius: 12,
     elevation: 3,
   },
   header: {
@@ -465,14 +657,52 @@ const gStyles = StyleSheet.create({
     height: 6,
     borderRadius: 6,
   },
-  progressMessage: {
+  progressMessage: { fontSize: 11, color: "#8E8E93" },
+  selectAllText: {
+    color: "#D62828",
+    fontWeight: "700",
     fontSize: 11,
-    color: "#8E8E93",
-    marginTop: 8,
+  },
+  selectAllTextSection: {
+    color: "#D62828",
+    fontWeight: "800",
+    fontSize: 10,
+    textTransform: 'uppercase',
+  },
+  profileSwitcher: {
+    flexDirection: "row",
+    paddingHorizontal: 20,
+    backgroundColor: "#F9F9F9",
+    paddingBottom: 10,
+    gap: 8,
+  },
+  profileTab: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: "#EBEBEB",
+    borderWidth: 1,
+    borderColor: "#DDD",
+  },
+  profileTabActive: {
+    backgroundColor: "#D62828",
+    borderColor: "#D62828",
+  },
+  profileTabText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#666",
+  },
+  profileTabTextActive: {
+    color: "#FFFFFF",
   },
   section: {
     borderTopWidth: 1,
-    borderTopColor: "#F5F5F5",
+    borderTopColor: "#E0E0E0",
     paddingBottom: 6,
   },
   sectionLast: {
@@ -481,7 +711,7 @@ const gStyles = StyleSheet.create({
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    justifyContent: "space-between",
     paddingHorizontal: 20,
     paddingTop: 14,
     paddingBottom: 6,
@@ -528,21 +758,68 @@ const gStyles = StyleSheet.create({
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 export default function PrepGuide() {
   const router = useRouter();
-  const { textSizeMultiplier } = useAccessibility(); // 👈 ADD THIS
+  const { textSizeMultiplier } = useAccessibility();
   const [selected, setSelected] = useState<(typeof DISASTERS)[0] | null>(null);
-  const [selectedPhase, setSelectedPhase] = useState<"BEFORE" | "DURING" | "AFTER">(
-    "BEFORE"
-  );
-  const [isLoadingVideo, setIsLoadingVideo] = useState(false);
+  const [selectedPhase, setSelectedPhase] = useState<"BEFORE" | "DURING" | "AFTER">("BEFORE");
   const [showVideo, setShowVideo] = useState(true);
-  const videoRef = useRef<Video>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isReady, setIsReady] = useState(false);
 
-  const currentVideo = selected ? selected.videos[selectedPhase] : null;
+  React.useEffect(() => {
+    const timer = setTimeout(() => setIsReady(true), 600);
+    return () => clearTimeout(timer);
+  }, []);
+
+  React.useEffect(() => {
+    if (selected) {
+      const url = selected.videos[selectedPhase];
+      if (url) {
+        setVideoUrl(url);
+      }
+    }
+  }, [selected, selectedPhase]);
+
+  const player = useVideoPlayer(videoUrl || "", (player) => {
+    player.loop = false;
+  });
+
+  // Get current guide text for read aloud
+  const getCurrentGuideText = (): string => {
+    if (!selected) return "";
+
+    const phaseSteps = selected.steps.find((s) => s.phase === selectedPhase);
+    if (!phaseSteps) return "";
+
+    const title = `${selected.label} - ${selectedPhase}`;
+    const itemsText = phaseSteps.items.join(". ");
+    return `${title}. ${itemsText}`;
+  };
+
+  const handleReadAloud = async () => {
+    const guideText = getCurrentGuideText();
+    if (!guideText) return;
+
+    if (isSpeaking) {
+      await speechManager.stop();
+      setIsSpeaking(false);
+    } else {
+      setIsSpeaking(true);
+      await speechManager.speak(guideText);
+      setIsSpeaking(false);
+    }
+  };
+
+  if (!isReady) {
+    return <LoadingScreen
+      message="Preparing Safety Guide..."
+      subMessage="Loading emergency protocols"
+    />;
+  }
 
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
-        {/* 👈 CHANGED TO ScaledText */}
         <ScaledText variant="h1" style={styles.headerTitle}>Safety Guide</ScaledText>
         <ScaledText variant="caption" style={styles.headerSubtitle}>Be prepared, stay safe</ScaledText>
       </View>
@@ -551,10 +828,8 @@ export default function PrepGuide() {
         contentContainerStyle={styles.scroll}
         showsVerticalScrollIndicator={false}
       >
-        {/* Go-Bag Checklist */}
         <GoBagChecklist />
 
-        {/* Quick Tips Row */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -563,15 +838,12 @@ export default function PrepGuide() {
           {["Stay Informed", "Pack Early", "Know Routes", "Help Others"].map(
             (tip) => (
               <View key={tip} style={styles.tipChip}>
-                {/* 👈 CHANGED TO ScaledText */}
                 <ScaledText variant="caption" style={styles.tipText}>{tip}</ScaledText>
               </View>
             )
           )}
         </ScrollView>
 
-        {/* Disaster Guides Section */}
-        {/* 👈 CHANGED TO ScaledText */}
         <ScaledText variant="h2" style={styles.sectionTitle}>Disaster Preparedness Guides</ScaledText>
         <View style={styles.grid}>
           {DISASTERS.map((d) => (
@@ -582,10 +854,11 @@ export default function PrepGuide() {
                 setSelected(d);
                 setSelectedPhase("BEFORE");
                 setShowVideo(true);
+                setVideoUrl(null);
+                setIsSpeaking(false);
               }}
               activeOpacity={0.8}
             >
-              {/* Custom icon with color tint */}
               <View style={styles.iconContainer}>
                 <RNImage
                   source={d.image}
@@ -593,12 +866,10 @@ export default function PrepGuide() {
                   resizeMode="contain"
                 />
               </View>
-              {/* 👈 CHANGED TO ScaledText */}
-              <ScaledText variant="body" style={[styles.disasterLabel, { color: d.color }]}>
+              <ScaledText variant="h4" style={[styles.disasterLabel, { color: d.color }]}>
                 {d.label}
               </ScaledText>
               <View style={styles.disasterArrow}>
-                {/* 👈 CHANGED TO ScaledText */}
                 <ScaledText variant="caption" style={[styles.disasterArrowText, { color: d.color }]}>
                   View Guide
                 </ScaledText>
@@ -614,28 +885,33 @@ export default function PrepGuide() {
         visible={!!selected}
         animationType="slide"
         presentationStyle="pageSheet"
-        onRequestClose={() => setSelected(null)}
+        onRequestClose={() => {
+          speechManager.stop();
+          setSelected(null);
+        }}
       >
         {selected && (
           <SafeAreaView style={styles.modalSafe}>
             <View style={[styles.modalHeader, { backgroundColor: selected.bg }]}>
-              {/* Custom icon with color in header */}
               <View style={styles.modalIconContainer}>
                 <RNImage
                   source={selected.image}
-                    style={styles.modalCustomIcon}
+                  style={styles.modalCustomIcon}
                   resizeMode="contain"
                 />
               </View>
               <View style={{ flex: 1 }}>
-                {/* 👈 CHANGED TO ScaledText */}
                 <ScaledText variant="h3" style={[styles.modalTitle, { color: selected.color }]}>
                   {selected.label} Guide
                 </ScaledText>
                 <ScaledText variant="caption" style={styles.modalSubtitle}>What to do before, during & after</ScaledText>
               </View>
               <TouchableOpacity
-                onPress={() => setSelected(null)}
+                onPress={() => {
+                  speechManager.stop();
+                  setSelected(null);
+                  setIsSpeaking(false);
+                }}
                 style={styles.closeBtn}
               >
                 <MaterialIcons name="close" size={24} color="#333" />
@@ -655,9 +931,12 @@ export default function PrepGuide() {
                         { backgroundColor: PHASE_COLORS[phase] },
                       ],
                     ]}
-                    onPress={() => setSelectedPhase(phase)}
+                    onPress={() => {
+                      setSelectedPhase(phase);
+                      speechManager.stop();
+                      setIsSpeaking(false);
+                    }}
                   >
-                    {/* 👈 CHANGED TO ScaledText */}
                     <ScaledText
                       variant="button"
                       style={[
@@ -671,7 +950,7 @@ export default function PrepGuide() {
                 ))}
               </View>
 
-              {/* Video Section - Header Always Visible */}
+              {/* Video Section */}
               <View style={styles.videoSection}>
                 <View style={styles.videoHeader}>
                   <View style={styles.videoTitleRow}>
@@ -680,54 +959,31 @@ export default function PrepGuide() {
                       style={styles.videoIcon}
                       resizeMode="contain"
                     />
-                    {/* 👈 CHANGED TO ScaledText */}
                     <ScaledText variant="body" style={styles.videoTitle}>Video Tutorial</ScaledText>
                   </View>
                   <TouchableOpacity
                     style={styles.hideVideoBtn}
                     onPress={() => setShowVideo(!showVideo)}
                   >
-                    {/* 👈 CHANGED TO ScaledText */}
                     <ScaledText variant="caption" style={styles.hideVideoBtnText}>
                       {showVideo ? "HIDE VIDEO" : "SHOW VIDEO"}
                     </ScaledText>
                   </TouchableOpacity>
                 </View>
 
-                {/* Video Content - Toggles on/off */}
                 {showVideo && (
                   <>
-                    {currentVideo ? (
-                      <View style={styles.videoWrapper}>
-                        {isLoadingVideo && (
-                          <View style={styles.videoLoadingOverlay}>
-                            <ActivityIndicator size="large" color={selected.color} />
-                            {/* 👈 CHANGED TO ScaledText */}
-                            <ScaledText variant="body" style={styles.videoLoadingText}>Loading video...</ScaledText>
-                          </View>
-                        )}
-                        <Video
-                          ref={videoRef}
-                          source={{ uri: currentVideo }}
-                          style={styles.video}
-                          useNativeControls
-                          resizeMode={ResizeMode.CONTAIN}
-                          isLooping={false}
-                          onLoadStart={() => setIsLoadingVideo(true)}
-                          onLoad={() => setIsLoadingVideo(false)}
-                          onError={(error) => {
-                            console.log("Video Error:", error);
-                            setIsLoadingVideo(false);
-                          }}
-                        />
-                      </View>
+                    {videoUrl ? (
+                      <VideoView
+                        player={player}
+                        style={styles.video}
+                      />
                     ) : (
                       <View style={styles.videoPlaceholder}>
                         <Ionicons name="film-outline" size={48} color="#CCC" />
-                        {/* 👈 CHANGED TO ScaledText */}
-                        <ScaledText variant="body" style={styles.videoPlaceholderText}>Video Coming Soon</ScaledText>
+                        <ScaledText variant="body" style={styles.videoPlaceholderText}>Video Not Available</ScaledText>
                         <ScaledText variant="caption" style={styles.videoPlaceholderSubtext}>
-                          Check back for video tutorials
+                          Check your Firebase Storage configuration
                         </ScaledText>
                       </View>
                     )}
@@ -744,13 +1000,25 @@ export default function PrepGuide() {
                       style={styles.writtenIcon}
                       resizeMode="contain"
                     />
-                    {/* 👈 CHANGED TO ScaledText */}
                     <ScaledText variant="body" style={styles.guideTitle}>Written Guide</ScaledText>
                   </View>
-                  <View style={styles.guideBadge}>
-                    {/* 👈 CHANGED TO ScaledText */}
-                    <ScaledText variant="caption" style={styles.guideBadgeText}>STEP-BY-STEP</ScaledText>
-                  </View>
+                  {/* Read Aloud Button */}
+                  <TouchableOpacity
+                    style={[
+                      styles.readAloudBtn,
+                      isSpeaking && styles.readAloudBtnActive
+                    ]}
+                    onPress={handleReadAloud}
+                  >
+                    <Ionicons
+                      name={isSpeaking ? "pause-circle" : "play-circle"}
+                      size={16}
+                      color="#FFF"
+                    />
+                    <ScaledText variant="caption" style={styles.readAloudBtnText}>
+                      {isSpeaking ? "STOP" : "READ ALOUD"}
+                    </ScaledText>
+                  </TouchableOpacity>
                 </View>
 
                 <ScrollView
@@ -771,7 +1039,6 @@ export default function PrepGuide() {
                                 },
                               ]}
                             />
-                            {/* 👈 CHANGED TO ScaledText */}
                             <ScaledText variant="body" style={styles.stepText}>{item}</ScaledText>
                           </View>
                         ))}
@@ -846,9 +1113,16 @@ const styles = StyleSheet.create({
   },
   disasterCard: {
     width: "48%",
-    borderRadius: 16,
+    borderRadius: 20,
     padding: 18,
     alignItems: "flex-start",
+    borderWidth: 1,
+    borderColor: "rgba(0,0,0,0.04)",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
   },
   iconContainer: {
     width: 60,
@@ -863,8 +1137,8 @@ const styles = StyleSheet.create({
     height: 48,
   },
   disasterLabel: {
-    fontSize: 16,
-    fontWeight: "700",
+    fontSize: 18,
+    fontWeight: "800",
     marginBottom: 8,
   },
   disasterArrow: {
@@ -874,8 +1148,8 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   disasterArrowText: {
-    fontSize: 12,
-    fontWeight: "600",
+    fontSize: 14,
+    fontWeight: "700",
   },
   modalSafe: {
     flex: 1,
@@ -1078,6 +1352,24 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "600",
     color: "#6C757D",
+  },
+  readAloudBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#D62828",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  readAloudBtnActive: {
+    backgroundColor: "#B71C1C",
+  },
+  readAloudBtnText: {
+    color: "#FFF",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.5,
   },
   modalScroll: {
     paddingBottom: 40,

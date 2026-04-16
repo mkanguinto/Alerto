@@ -1,6 +1,11 @@
 {
-  "compilerOptions": {},
-  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+        "@/*": ["./*"]
+    }
+  },
+  "extends": "expo/tsconfig.base.json",
   "include": [
     "**/*.ts",
     "**/*.tsx",

@@ -13,7 +13,7 @@ import {
   View
 } from "react-native";
 import { useAccessibility } from './AccessibilityContext';
-import { GestureRecognition } from './GestureRecognition';
+import { MockGestureRecognition } from './MockGestureRecognition';
 import { VoiceRecognition, VoiceResult } from './VoiceRecognition';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
@@ -98,6 +98,8 @@ export function GlobalSearchModal({
       onSearch(q);
     }, 500);
   }
+
+
 
   function handleGestureResult(gestureQuery: string) {
     setQuery(gestureQuery);
@@ -251,8 +253,10 @@ function handleVoiceResult(voiceQuery: string, results?: VoiceResult[]) {
             </View>
           )}
 
+
+
           {tab === "gesture" && (
-            <GestureRecognition 
+            <MockGestureRecognition 
               onResult={handleGestureResult}
               isEnabled={isGestureEnabled} 
             />

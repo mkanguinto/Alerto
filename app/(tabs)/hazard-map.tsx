@@ -1,10 +1,12 @@
 import { MaterialCommunityIcons, MaterialIcons } from "@expo/vector-icons";
 import { collection, getDocs } from "firebase/firestore";
+import { getDownloadURL, getStorage, ref } from "firebase/storage";
 import React, { useContext, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
   Dimensions,
+  Image,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -14,13 +16,13 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-
-import MapView, { Marker, Polygon } from "react-native-maps";
+import MapView, { Marker, Polygon, PROVIDER_GOOGLE } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAccessibility } from "../../components/AccessibilityContext";
 import { db } from "../../firebaseConfig";
 import { LocationContext } from "../_layout";
 import { ScaledText } from "../ScaledText";
+import { LoadingScreen } from "../../components/LoadingScreen";
 
 const { width, height } = Dimensions.get("window");
 
@@ -57,6 +59,7 @@ type EvacuationCenter = {
   latitude: number;
   longitude: number;
   type: string;
+  imageUrl?: string;
   capacity?: number;
   distance?: number;
 };
@@ -154,9 +157,9 @@ function getDistance(
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
+    Math.cos((lat2 * Math.PI) / 180) *
+    Math.sin(dLon / 2) *
+    Math.sin(dLon / 2);
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
@@ -170,15 +173,14 @@ export default function HazardMap() {
   const slideUpAnim = useRef(new Animated.Value(100)).current;
   const modalScaleAnim = useRef(new Animated.Value(0.8)).current;
 
-  const [centers, setCenters] = useState<EvacuationCenter[]>([]);
+  const [allCenters, setAllCenters] = useState<EvacuationCenter[]>([]);
+  const [nearbyCenters, setNearbyCenters] = useState<EvacuationCenter[]>([]);
   const [selectedCenter, setSelectedCenter] = useState<EvacuationCenter | null>(null);
   const [loading, setLoading] = useState(true);
   const [infoModal, setInfoModal] = useState(false);
   const [mapType, setMapType] = useState<"standard" | "satellite">("standard");
   const [activeTab, setActiveTab] = useState<"hazards" | "centers">("centers");
-  const [visibleCity, setVisibleCity] = useState<string | null>(null);
-  const [visibleCityAliases, setVisibleCityAliases] = useState<string[]>([]);
-  const geocodeDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const animations = [
@@ -214,76 +216,10 @@ export default function HazardMap() {
     }
   }, [infoModal]);
 
-  useEffect(() => {
-    if (latitude && longitude) {
-      reverseGeocode(latitude, longitude);
-    }
-  }, [latitude, longitude]);
-
-  async function reverseGeocode(lat: number, lng: number) {
-    try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`,
-        { headers: { "Accept-Language": "en" } }
-      );
-      const data = await res.json();
-      console.log("🗺️ Nominatim address:", JSON.stringify(data.address));
-
-      const addr = data.address || {};
-      const raw: string[] = [
-        addr.city,
-        addr.town,
-        addr.municipality,
-        addr.suburb,
-        addr.city_district,
-        addr.county,
-        addr.state_district,
-      ].filter(Boolean) as string[];
-
-      if (raw.length === 0) return;
-
-      const aliases: string[] = [];
-      raw.forEach((r) => {
-        aliases.push(r.toLowerCase());
-        aliases.push(r.replace(/^City of\s+/i, "").trim().toLowerCase());
-        aliases.push(r.replace(/\s+City$/i, "").trim().toLowerCase());
-      });
-      const unique = [...new Set(aliases)];
-
-      console.log("🏙️ City aliases:", unique);
-      setVisibleCity(raw[0].replace(/^City of\s+/i, "").trim());
-      setVisibleCityAliases(unique);
-    } catch (e) {
-      console.warn("Reverse geocode failed:", e);
-    }
-  }
-
-  function handleRegionChangeComplete(region: {
-    latitude: number;
-    longitude: number;
-    latitudeDelta: number;
-    longitudeDelta: number;
-  }) {
-    if (geocodeDebounce.current) clearTimeout(geocodeDebounce.current);
-    geocodeDebounce.current = setTimeout(() => {
-      reverseGeocode(region.latitude, region.longitude);
-    }, 600);
-  }
-
-  const visibleCenters =
-    visibleCityAliases.length > 0
-      ? centers.filter((c) => {
-          const district = (c.district ?? "").toLowerCase();
-          const address = (c.address ?? "").toLowerCase();
-          const matched = visibleCityAliases.some(
-            (alias) =>
-              district.includes(alias) ||
-              alias.includes(district) ||
-              address.includes(alias)
-          );
-          return matched;
-        })
-      : centers;
+  // Handle image loading error
+  const handleImageError = (centerId: string) => {
+    setImageErrors(prev => ({ ...prev, [centerId]: true }));
+  };
 
   async function loadCenters() {
     try {
@@ -292,36 +228,66 @@ export default function HazardMap() {
         id: d.id,
         ...d.data(),
       })) as EvacuationCenter[];
-      console.log(
-        "🏢 Center districts:",
-        [...new Set(data.map((c) => c.district))]
+
+      // Generate storage URLs for images
+      const centersWithImages = await Promise.all(
+        data.map(async (center) => {
+          if (!center.imageUrl) {
+            const fileName = center.name.replace(/[^a-zA-Z0-9]/g, ' ')
+              .trim()
+              .replace(/\s+/g, '_') + '.jpg';
+            const storagePath = `evacuation_centers/${fileName}`;
+
+            try {
+              const storage = getStorage();
+              const url = await getDownloadURL(ref(storage, storagePath));
+              return { ...center, imageUrl: url };
+            } catch (error) {
+              return center;
+            }
+          }
+          return center;
+        })
       );
+
+      setAllCenters(centersWithImages);
+
       if (latitude && longitude) {
-        const withDist = data.map((c) => ({
+        const withDist = centersWithImages.map((c) => ({
           ...c,
           distance: getDistance(latitude, longitude, c.latitude, c.longitude),
         }));
-        setCenters(withDist.sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0)));
+        setNearbyCenters(
+          withDist
+            .filter((c) => (c.distance || 0) <= 10)
+            .sort((a, b) => (a.distance || 0) - (b.distance || 0))
+        );
       } else {
-        setCenters(data);
+        setNearbyCenters(centersWithImages);
       }
     } catch (e) {
-      console.error("❌ Error loading evacuation centers:", e);
+      console.error("❌ Error loading centers:", e);
     } finally {
       setLoading(false);
     }
   }
 
-  // Opens Google Maps with the user's current location as origin and the
-  // selected evacuation center as the destination.
-  function openDirections() {
-    if (!selectedCenter) return;
-    const { latitude: destLat, longitude: destLng } = selectedCenter;
-    const origin =
-      latitude && longitude ? `&origin=${latitude},${longitude}` : "";
-    const url =
-      `https://www.google.com/maps/dir/?api=1${origin}` +
-      `&destination=${destLat},${destLng}&travelmode=driving`;
+  // Update nearby centers when location changes
+  useEffect(() => {
+    if (latitude && longitude && allCenters.length > 0) {
+      const withDist = allCenters.map((c) => ({
+        ...c,
+        distance: getDistance(latitude, longitude, c.latitude, c.longitude),
+      }));
+      const sorted = withDist
+        .filter((c) => (c.distance || 0) <= 10)
+        .sort((a, b) => (a.distance || 0) - (b.distance || 0));
+      setNearbyCenters(sorted);
+    }
+  }, [latitude, longitude, allCenters]);
+
+  function openDirections(center: EvacuationCenter) {
+    const url = `https://www.google.com/maps/dir/?api=1&destination=${center.latitude},${center.longitude}&travelmode=walking`;
     Linking.openURL(url);
   }
 
@@ -340,22 +306,14 @@ export default function HazardMap() {
     longitudeDelta: 0.15,
   };
 
-  // Early return AFTER all hooks
-  if (!isLocationEnabled) {
-    return (
-      <SafeAreaView style={styles.safe}>
-        <View style={styles.locationDisabledContainer}>
-          <View style={styles.locationDisabledIconWrap}>
-            <MaterialIcons name="location-off" size={48} color="#C6C6C8" />
-          </View>
-          <ScaledText variant="h3" style={styles.locationDisabledTitle}>Location Disabled</ScaledText>
-          <ScaledText variant="body" style={styles.locationDisabledBody}>
-            Enable Location Services in your Profile settings to view the hazard map and nearby evacuation centers.
-          </ScaledText>
-        </View>
-      </SafeAreaView>
-    );
-  }
+  const getFallbackIcon = (type: string) => {
+    switch (type) {
+      case "School": return "🏫";
+      case "Covered Court": return "🏟️";
+      default: return "🏛️";
+    }
+  };
+
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -364,39 +322,18 @@ export default function HazardMap() {
         <View style={styles.header}>
           <View style={styles.headerContent}>
             <View style={styles.headerTop}>
-              <View>
-                <ScaledText variant="h2" style={styles.headerTitle}>Disaster Watch</ScaledText>
-              </View>
+              <ScaledText variant="h2" style={styles.headerTitle}>Disaster Watch</ScaledText>
             </View>
           </View>
           <View style={styles.headerControls}>
             <TouchableOpacity
               style={styles.headerBtn}
-              onPress={() =>
-                setMapType(mapType === "standard" ? "satellite" : "standard")
-              }
-              accessibilityLabel={`Switch to ${
-                mapType === "standard" ? "satellite" : "standard"
-              } view`}
-              accessibilityRole="button"
+              onPress={() => setMapType(mapType === "standard" ? "satellite" : "standard")}
             >
-              <MaterialIcons
-                name={mapType === "standard" ? "map" : "satellite"}
-                size={20}
-                color={COLORS.primary}
-              />
+              <MaterialIcons name={mapType === "standard" ? "map" : "satellite"} size={20} color={COLORS.primary} />
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.headerBtn}
-              onPress={() => setInfoModal(true)}
-              accessibilityLabel="Open information"
-              accessibilityRole="button"
-            >
-              <MaterialIcons
-                name="info-outline"
-                size={20}
-                color={COLORS.primary}
-              />
+            <TouchableOpacity style={styles.headerBtn} onPress={() => setInfoModal(true)}>
+              <MaterialIcons name="info-outline" size={20} color={COLORS.primary} />
             </TouchableOpacity>
           </View>
         </View>
@@ -407,337 +344,157 @@ export default function HazardMap() {
           <TouchableOpacity
             style={[styles.tab, activeTab === "centers" && styles.tabActive]}
             onPress={() => setActiveTab("centers")}
-            accessibilityLabel="Evacuation centers"
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeTab === "centers" }}
           >
-            <MaterialIcons
-              name="location-city"
-              size={18}
-              color={activeTab === "centers" ? "#FFF" : COLORS.text.secondary}
-            />
-            <ScaledText
-              variant="label"
-              style={[
-                styles.tabText,
-                activeTab === "centers" && styles.tabTextActive,
-              ]}
-            >
-              Centers
-            </ScaledText>
+            <MaterialIcons name="location-city" size={18} color={activeTab === "centers" ? "#FFF" : COLORS.text.secondary} />
+            <ScaledText variant="label" style={[styles.tabText, activeTab === "centers" && styles.tabTextActive]}>Centers</ScaledText>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tab, activeTab === "hazards" && styles.tabActive]}
             onPress={() => setActiveTab("hazards")}
-            accessibilityLabel="Hazards map"
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeTab === "hazards" }}
           >
-            <MaterialIcons
-              name="warning"
-              size={18}
-              color={activeTab === "hazards" ? "#FFF" : COLORS.text.secondary}
-            />
-            <ScaledText
-              variant="label"
-              style={[
-                styles.tabText,
-                activeTab === "hazards" && styles.tabTextActive,
-              ]}
-            >
-              Hazards
-            </ScaledText>
+            <MaterialIcons name="warning" size={18} color={activeTab === "hazards" ? "#FFF" : COLORS.text.secondary} />
+            <ScaledText variant="label" style={[styles.tabText, activeTab === "hazards" && styles.tabTextActive]}>Hazards</ScaledText>
           </TouchableOpacity>
         </View>
 
-        {/* Main Content */}
-        <ScrollView
-          style={styles.scrollContainer}
-          showsVerticalScrollIndicator={false}
-          scrollEventThrottle={16}
-        >
-          {/* Evacuation Centers Tab */}
+        <ScrollView style={styles.scrollContainer} showsVerticalScrollIndicator={false}>
           {activeTab === "centers" && (
-            <Animated.View
-              style={[
-                styles.mapContainer,
-                { transform: [{ translateY: slideUpAnim }] },
-              ]}
-            >
+            <Animated.View style={[styles.mapContainer, { transform: [{ translateY: slideUpAnim }] }]}>
               <View style={styles.mapWrap}>
                 {loading ? (
-                  <View style={styles.loadingContainer}>
-                    <ActivityIndicator
-                      size="large"
-                      color={COLORS.primary}
-                      style={styles.spinner}
+                  <View style={{ flex: 1 }}>
+                    <LoadingScreen 
+                      message="Locating evacuation centers..." 
+                      subMessage="Calculating nearest safe zones"
                     />
-                    <ScaledText variant="body" style={styles.loadingText}>
-                      Fetching evacuation centers...
-                    </ScaledText>
                   </View>
                 ) : (
-                  <MapView
-                    ref={centerMapRef}
-                    style={styles.map}
-                    initialRegion={mapRegion}
-                    mapType={mapType}
-                    showsUserLocation
-                    showsCompass
-                    showsScale
-                    loadingEnabled
-                    loadingIndicatorColor={COLORS.primary}
-                    onRegionChangeComplete={handleRegionChangeComplete}
-                  >
-                    {visibleCenters.map((c) => (
+                    <MapView
+                      ref={centerMapRef}
+                      style={styles.map}
+                      provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined}
+                      initialRegion={mapRegion}
+                      mapType={mapType}
+                      showsUserLocation={isLocationEnabled}
+                      showsCompass
+                    >
+                    {nearbyCenters.map((c) => (
                       <Marker
                         key={c.id}
-                        coordinate={{
-                          latitude: c.latitude,
-                          longitude: c.longitude,
-                        }}
+                        coordinate={{ latitude: c.latitude, longitude: c.longitude }}
                         title={c.name}
                         description={c.type}
                         onPress={() => setSelectedCenter(c)}
                       >
-                        <View
-                          style={[
-                            styles.centerMarker,
-                            selectedCenter?.id === c.id &&
-                              styles.centerMarkerActive,
-                          ]}
-                        >
-                          <MaterialIcons
-                            name="location-on"
-                            size={14}
-                            color="#FFF"
-                          />
+                        <View style={[styles.centerMarker, selectedCenter?.id === c.id && styles.centerMarkerActive]}>
+                          <MaterialIcons name="location-on" size={14} color="#FFF" />
                         </View>
                       </Marker>
                     ))}
                   </MapView>
                 )}
-
-                {/* City indicator pill */}
-                {visibleCity && (
-                  <View style={styles.cityPill}>
-                    <MaterialIcons
-                      name="location-city"
-                      size={12}
-                      color={COLORS.primary}
-                    />
-                    <ScaledText variant="label" style={styles.cityPillText}>{visibleCity}</ScaledText>
-                    <ScaledText variant="caption" style={styles.cityPillCount}>
-                      {visibleCenters.length} center
-                      {visibleCenters.length !== 1 ? "s" : ""}
-                    </ScaledText>
-                  </View>
-                )}
-
-                {/* Zoom Controls */}
-                <View style={styles.zoomControls}>
-                  <TouchableOpacity
-                    style={styles.zoomBtn}
-                    onPress={() =>
-                      centerMapRef.current?.animateToRegion(
-                        {
-                          ...mapRegion,
-                          latitudeDelta: mapRegion.latitudeDelta * 0.5,
-                          longitudeDelta: mapRegion.longitudeDelta * 0.5,
-                        },
-                        300
-                      )
-                    }
-                    accessibilityLabel="Zoom in"
-                    accessibilityRole="button"
-                  >
-                    <MaterialIcons
-                      name="add"
-                      size={22}
-                      color={COLORS.primary}
-                    />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.zoomBtn}
-                    onPress={() =>
-                      centerMapRef.current?.animateToRegion(
-                        {
-                          ...mapRegion,
-                          latitudeDelta: mapRegion.latitudeDelta * 1.5,
-                          longitudeDelta: mapRegion.longitudeDelta * 1.5,
-                        },
-                        300
-                      )
-                    }
-                    accessibilityLabel="Zoom out"
-                    accessibilityRole="button"
-                  >
-                    <MaterialIcons
-                      name="remove"
-                      size={22}
-                      color={COLORS.primary}
-                    />
-                  </TouchableOpacity>
-                </View>
-
-                {/* Re-center button */}
-                {latitude && longitude && (
-                  <TouchableOpacity
-                    style={styles.recenterBtn}
-                    onPress={() =>
-                      centerMapRef.current?.animateToRegion(
-                        {
-                          latitude,
-                          longitude,
-                          latitudeDelta: 0.05,
-                          longitudeDelta: 0.05,
-                        },
-                        500
-                      )
-                    }
-                    accessibilityLabel="Re-center map to your location"
-                    accessibilityRole="button"
-                  >
-                    <MaterialIcons
-                      name="my-location"
-                      size={22}
-                      color={COLORS.primary}
-                    />
-                  </TouchableOpacity>
-                )}
               </View>
 
               {/* Selected Center Card */}
-              {selectedCenter && !infoModal && (
-                <Animated.View
-                  style={[
-                    styles.card,
-                    {
-                      transform: [
-                        {
-                          translateY: slideUpAnim.interpolate({
-                            inputRange: [0, 100],
-                            outputRange: [0, 50],
-                          }),
-                        },
-                      ],
-                    },
-                  ]}
-                >
+              {selectedCenter && (
+                <View style={styles.card}>
                   <View style={styles.cardHeader}>
                     <View style={styles.cardIcon}>
-                      <MaterialIcons
-                        name="location-city"
-                        size={20}
-                        color={COLORS.primary}
-                      />
+                      <MaterialIcons name="location-city" size={20} color={COLORS.primary} />
                     </View>
                     <View style={styles.cardInfo}>
-                      <ScaledText variant="h4" style={styles.cardName} numberOfLines={1}>
-                        {selectedCenter.name}
-                      </ScaledText>
-                      <ScaledText variant="label" style={styles.cardType} numberOfLines={1}>
-                        {selectedCenter.type}
-                      </ScaledText>
+                      <ScaledText variant="h4" style={styles.cardName}>{selectedCenter.name}</ScaledText>
+                      <ScaledText variant="label" style={styles.cardType}>{selectedCenter.type}</ScaledText>
                     </View>
-                    <TouchableOpacity
-                      onPress={() => setSelectedCenter(null)}
-                      accessibilityLabel="Close card"
-                      accessibilityRole="button"
-                      style={styles.closeBtn}
-                    >
-                      <MaterialIcons
-                        name="close"
-                        size={22}
-                        color={COLORS.text.tertiary}
-                      />
+                    <TouchableOpacity onPress={() => setSelectedCenter(null)}>
+                      <MaterialIcons name="close" size={22} color={COLORS.text.tertiary} />
                     </TouchableOpacity>
                   </View>
-
-                  <View style={styles.cardDivider} />
-
                   <View style={styles.cardDetails}>
-                    <View style={styles.detailRow}>
-                      <MaterialIcons
-                        name="location-on"
-                        size={16}
-                        color={COLORS.text.tertiary}
-                      />
-                      <View style={styles.detailText}>
-                        <ScaledText variant="caption" style={styles.detailLabel}>Address</ScaledText>
-                        <ScaledText variant="body" style={styles.detailValue} numberOfLines={2}>
-                          {selectedCenter.address}
-                        </ScaledText>
-                      </View>
-                    </View>
-
-                    {selectedCenter.distance !== undefined && (
-                      <View style={styles.detailRow}>
-                        <MaterialIcons
-                          name="straighten"
-                          size={16}
-                          color={COLORS.text.tertiary}
-                        />
-                        <View style={styles.detailText}>
-                          <ScaledText variant="caption" style={styles.detailLabel}>Distance</ScaledText>
-                          <ScaledText variant="body" style={styles.detailValue}>
-                            {selectedCenter.distance.toFixed(2)} km away
-                          </ScaledText>
-                        </View>
-                      </View>
-                    )}
-
-                    {selectedCenter.capacity && (
-                      <View style={styles.detailRow}>
-                        <MaterialIcons
-                          name="people"
-                          size={16}
-                          color={COLORS.text.tertiary}
-                        />
-                        <View style={styles.detailText}>
-                          <ScaledText variant="caption" style={styles.detailLabel}>Capacity</ScaledText>
-                          <ScaledText variant="body" style={styles.detailValue}>
-                            {selectedCenter.capacity} persons
-                          </ScaledText>
-                        </View>
-                      </View>
+                    <ScaledText variant="body">{selectedCenter.address}</ScaledText>
+                    {selectedCenter.distance && (
+                      <ScaledText variant="caption" style={{ color: COLORS.primary, marginTop: 4 }}>
+                        {isLocationEnabled ? (
+                          <>📍 {selectedCenter.distance.toFixed(1)} km from you</>
+                        ) : (
+                          <MaterialIcons name="location-off" size={12} color={COLORS.primary} />
+                        )}
+                      </ScaledText>
                     )}
                   </View>
-
-                  {/* Get Directions — opens Google Maps directly with user location as origin */}
-                  <TouchableOpacity
-                    style={styles.dirBtn}
-                    onPress={openDirections}
-                    accessibilityLabel="Get directions to this evacuation center"
-                    accessibilityRole="button"
-                  >
+                  <TouchableOpacity style={styles.dirBtn} onPress={() => openDirections(selectedCenter)}>
                     <MaterialIcons name="directions" size={18} color="#FFF" />
-                    <ScaledText variant="button" style={styles.dirBtnTxt}>Get Directions</ScaledText>
+                    <ScaledText variant="button" style={{ color: "#FFF" }}>Get Directions</ScaledText>
                   </TouchableOpacity>
-                </Animated.View>
+                </View>
               )}
+
+              {/* Nearby List */}
+              <View style={styles.listSection}>
+                <ScaledText variant="label" style={styles.listTitle}>
+                  {isLocationEnabled && latitude && longitude ? "NEARBY CENTERS (WITHIN 10KM)" : "ALL CENTERS"}
+                </ScaledText>
+                {nearbyCenters.length === 0 && !loading ? (
+                  <View style={styles.emptyState}>
+                    <ScaledText variant="body">No centers found within 10km.</ScaledText>
+                  </View>
+                ) : (
+                  nearbyCenters.map((center) => (
+                    <TouchableOpacity
+                      key={center.id}
+                      style={styles.listItem}
+                      onPress={() => {
+                        setSelectedCenter(center);
+                        centerMapRef.current?.animateToRegion({
+                          latitude: center.latitude,
+                          longitude: center.longitude,
+                          latitudeDelta: 0.02,
+                          longitudeDelta: 0.02,
+                        });
+                      }}
+                    >
+                      <View style={styles.listIconWrap}>
+                        {center.imageUrl && !imageErrors[center.id] ? (
+                          <Image
+                            source={{ uri: center.imageUrl }}
+                            style={styles.centerThumb}
+                            onError={() => handleImageError(center.id)}
+                          />
+                        ) : (
+                          <ScaledText style={{ fontSize: 18 }}>{getFallbackIcon(center.type)}</ScaledText>
+                        )}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <ScaledText variant="h4">{center.name}</ScaledText>
+                        <ScaledText variant="caption" style={{ color: "#888" }}>{center.district}</ScaledText>
+                        {center.distance && (
+                          <ScaledText variant="caption" style={{ color: COLORS.primary, fontWeight: "600" }}>
+                            {isLocationEnabled ? (
+                              `${center.distance.toFixed(1)} km away`
+                            ) : (
+                              <MaterialIcons name="location-off" size={14} color={COLORS.primary} />
+                            )}
+                          </ScaledText>
+                        )}
+                      </View>
+                      <MaterialIcons name="chevron-right" size={24} color="#CCC" />
+                    </TouchableOpacity>
+                  ))
+                )}
+              </View>
             </Animated.View>
           )}
 
-          {/* Hazards Tab */}
           {activeTab === "hazards" && (
-            <Animated.View
-              style={[
-                styles.mapContainer,
-                { transform: [{ translateY: slideUpAnim }] },
-              ]}
-            >
+            <Animated.View style={[styles.mapContainer, { transform: [{ translateY: slideUpAnim }] }]}>
               <View style={styles.mapWrap}>
                 <MapView
                   ref={hazardMapRef}
                   style={styles.map}
+                  provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined}
                   initialRegion={mapRegion}
                   mapType={mapType}
-                  showsUserLocation
-                  showsCompass
-                  showsScale
-                  loadingEnabled
-                  loadingIndicatorColor={COLORS.primary}
+                  showsUserLocation={isLocationEnabled}
                 >
                   {FLOOD_HAZARD_AREAS.map((area) => (
                     <Polygon
@@ -745,10 +502,9 @@ export default function HazardMap() {
                       coordinates={area.coordinates}
                       fillColor="rgba(33,150,243,0.25)"
                       strokeColor={COLORS.hazard.flood}
-                      strokeWidth={2.5}
+                      strokeWidth={2}
                     />
                   ))}
-
                   {EARTHQUAKE_FAULT_LINES.map((fault) => (
                     <Polygon
                       key={fault.id}
@@ -758,33 +514,19 @@ export default function HazardMap() {
                       strokeWidth={3}
                     />
                   ))}
-
                   {LIQUEFACTION_ZONES.map((zone) => (
                     <Polygon
                       key={zone.id}
                       coordinates={zone.coordinates}
                       fillColor="rgba(156,39,176,0.25)"
                       strokeColor={COLORS.hazard.liquefaction}
-                      strokeWidth={2.5}
+                      strokeWidth={2}
                     />
                   ))}
-
                   {VOLCANOES.map((v) => (
-                    <Marker
-                      key={v.id}
-                      coordinate={{
-                        latitude: v.latitude,
-                        longitude: v.longitude,
-                      }}
-                      title={v.name}
-                      description={`${v.status} • ${v.elevation}`}
-                    >
+                    <Marker key={v.id} coordinate={{ latitude: v.latitude, longitude: v.longitude }} title={v.name}>
                       <View style={styles.volcMarker}>
-                        <MaterialCommunityIcons
-                          name="volcano"
-                          size={18}
-                          color="#FFF"
-                        />
+                        <MaterialCommunityIcons name="volcano" size={18} color="#FFF" />
                       </View>
                     </Marker>
                   ))}
@@ -794,279 +536,45 @@ export default function HazardMap() {
                 <View style={styles.legend}>
                   <ScaledText variant="caption" style={styles.legendTitle}>Hazard Types</ScaledText>
                   <View style={styles.legendItem}>
-                    <View
-                      style={[
-                        styles.legendIndicator,
-                        { backgroundColor: COLORS.hazard.flood },
-                      ]}
-                    />
-                    <ScaledText variant="caption" style={styles.legendText}>Flood Zones</ScaledText>
+                    <View style={[styles.legendIndicator, { backgroundColor: COLORS.hazard.flood }]} />
+                    <ScaledText variant="caption">Flood Zones</ScaledText>
                   </View>
                   <View style={styles.legendItem}>
-                    <View
-                      style={[
-                        styles.legendIndicator,
-                        { backgroundColor: COLORS.hazard.earthquake },
-                      ]}
-                    />
-                    <ScaledText variant="caption" style={styles.legendText}>Fault Lines</ScaledText>
-                  </View>
-                  <View style={styles.legendItem}>
-                    <View
-                      style={[
-                        styles.legendIndicator,
-                        { backgroundColor: COLORS.hazard.volcano },
-                      ]}
-                    />
-                    <ScaledText variant="caption" style={styles.legendText}>Volcanoes</ScaledText>
-                  </View>
-                  <View style={styles.legendItem}>
-                    <View
-                      style={[
-                        styles.legendIndicator,
-                        { backgroundColor: COLORS.hazard.liquefaction },
-                      ]}
-                    />
-                    <ScaledText variant="caption" style={styles.legendText}>Liquefaction</ScaledText>
+                    <View style={[styles.legendIndicator, { backgroundColor: COLORS.hazard.earthquake }]} />
+                    <ScaledText variant="caption">Fault Lines</ScaledText>
                   </View>
                 </View>
-
-                {/* Zoom Controls */}
-                <View style={styles.zoomControls}>
-                  <TouchableOpacity
-                    style={styles.zoomBtn}
-                    onPress={() =>
-                      hazardMapRef.current?.animateToRegion(
-                        {
-                          ...mapRegion,
-                          latitudeDelta: mapRegion.latitudeDelta * 0.5,
-                          longitudeDelta: mapRegion.longitudeDelta * 0.5,
-                        },
-                        300
-                      )
-                    }
-                    accessibilityLabel="Zoom in"
-                    accessibilityRole="button"
-                  >
-                    <MaterialIcons
-                      name="add"
-                      size={22}
-                      color={COLORS.primary}
-                    />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.zoomBtn}
-                    onPress={() =>
-                      hazardMapRef.current?.animateToRegion(
-                        {
-                          ...mapRegion,
-                          latitudeDelta: mapRegion.latitudeDelta * 1.5,
-                          longitudeDelta: mapRegion.longitudeDelta * 1.5,
-                        },
-                        300
-                      )
-                    }
-                    accessibilityLabel="Zoom out"
-                    accessibilityRole="button"
-                  >
-                    <MaterialIcons
-                      name="remove"
-                      size={22}
-                      color={COLORS.primary}
-                    />
-                  </TouchableOpacity>
-                </View>
-
-                {/* Re-center button */}
-                {latitude && longitude && (
-                  <TouchableOpacity
-                    style={styles.recenterBtn}
-                    onPress={() =>
-                      hazardMapRef.current?.animateToRegion(
-                        {
-                          latitude,
-                          longitude,
-                          latitudeDelta: 0.05,
-                          longitudeDelta: 0.05,
-                        },
-                        500
-                      )
-                    }
-                    accessibilityLabel="Re-center map to your location"
-                    accessibilityRole="button"
-                  >
-                    <MaterialIcons
-                      name="my-location"
-                      size={22}
-                      color={COLORS.primary}
-                    />
-                  </TouchableOpacity>
-                )}
               </View>
             </Animated.View>
           )}
 
-          {/* Official Sources */}
-          {!infoModal && (
-            <View style={styles.sources}>
-              <ScaledText variant="h4" style={styles.sourcesTitle}>Official Resources</ScaledText>
-              <View style={styles.sourceGrid}>
-                {[
-                  {
-                    label: "HazardHunter",
-                    color: COLORS.status.success,
-                    icon: "shield-check",
-                    url: "https://hazardhunter.georisk.gov.ph/",
-                  },
-                ].map((s) => (
-                  <TouchableOpacity
-                    key={s.label}
-                    style={styles.sourceItem}
-                    onPress={() => Linking.openURL(s.url)}
-                    accessibilityLabel={`Open ${s.label}`}
-                    accessibilityRole="link"
-                  >
-                    <View
-                      style={[styles.sourceIcon, { backgroundColor: s.color }]}
-                    >
-                      <MaterialCommunityIcons
-                        name={s.icon as any}
-                        size={20}
-                        color="#FFF"
-                      />
-                    </View>
-                    <ScaledText variant="caption" style={styles.sourceLabel}>{s.label}</ScaledText>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          )}
-
-          {/* Footer */}
-          {!infoModal && (
+          <View style={styles.footerWrap}>
             <ScaledText variant="caption" style={styles.footer}>
-              Last updated: {new Date().toLocaleTimeString()} • Monitoring active
+              Monitoring Active • Last updated {new Date().toLocaleTimeString()}
             </ScaledText>
-          )}
+          </View>
         </ScrollView>
       </Animated.View>
 
-      {/* Info Modal */}
-      <Modal
-        visible={infoModal}
-        transparent
-        animationType="none"
-        onRequestClose={closeInfoModal}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          style={styles.modalContainer}
-        >
-          <TouchableOpacity
-            style={styles.modalOverlay}
-            activeOpacity={1}
-            onPress={closeInfoModal}
-          >
-            <Animated.View
-              style={[
-                styles.modalBox,
-                {
-                  transform: [{ scale: modalScaleAnim }],
-                  opacity: modalScaleAnim.interpolate({
-                    inputRange: [0.8, 1],
-                    outputRange: [0, 1],
-                  }),
-                },
-              ]}
-              onStartShouldSetResponder={() => true}
-            >
-              <View style={styles.modalHead}>
-                <ScaledText variant="h3" style={styles.modalTitle}>About Disaster Watch</ScaledText>
-                <TouchableOpacity
-                  onPress={closeInfoModal}
-                  accessibilityLabel="Close modal"
-                  accessibilityRole="button"
-                >
-                  <MaterialIcons
-                    name="close"
-                    size={24}
-                    color={COLORS.text.secondary}
-                  />
-                </TouchableOpacity>
-              </View>
-              <ScrollView
-                showsVerticalScrollIndicator={false}
-                style={styles.modalScroll}
-              >
-                <View style={styles.section}>
-                  <ScaledText variant="h4" style={styles.sectionTitle}>Purpose</ScaledText>
-                  <ScaledText variant="body" style={styles.sectionBody}>
-                    Disaster Watch provides real-time monitoring of natural
-                    hazards in Luzon and displays nearby evacuation centers for
-                    emergency preparedness.
-                  </ScaledText>
-                </View>
-
-                <View style={styles.section}>
-                  <ScaledText variant="h4" style={styles.sectionTitle}>Hazards Map</ScaledText>
-                  <View style={styles.bulletList}>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Flood-prone areas based on historical data
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Active fault lines including Marikina Valley Fault
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Volcanic monitoring zones (Mayon, Taal, Pinatubo)
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Liquefaction-prone areas in coastal regions
-                    </ScaledText>
-                  </View>
-                </View>
-
-                <View style={styles.section}>
-                  <ScaledText variant="h4" style={styles.sectionTitle}>Evacuation Centers</ScaledText>
-                  <View style={styles.bulletList}>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Verified evacuation centers across Luzon
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Distance from your current location
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Direct directions via Google Maps from your location
-                    </ScaledText>
-                  </View>
-                </View>
-
-                <View style={styles.section}>
-                  <ScaledText variant="h4" style={styles.sectionTitle}>Features</ScaledText>
-                  <View style={styles.bulletList}>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Toggle between standard and satellite map views
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Your location displayed on map with live updates
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Quick access to official monitoring agencies
-                    </ScaledText>
-                    <ScaledText variant="body" style={styles.bullet}>
-                      • Zoom in and out for detailed map navigation
-                    </ScaledText>
-                  </View>
-                </View>
-              </ScrollView>
-              <TouchableOpacity
-                style={styles.modalCloseBtn}
-                onPress={closeInfoModal}
-              >
-                <ScaledText variant="button" style={styles.modalCloseTxt}>Understood</ScaledText>
+      <Modal visible={infoModal} transparent animationType="fade" onRequestClose={closeInfoModal}>
+        <View style={styles.modalOverlay}>
+          <Animated.View style={[styles.modalBox, { transform: [{ scale: modalScaleAnim }] }]}>
+            <View style={styles.modalHead}>
+              <ScaledText variant="h3">About Disaster Watch</ScaledText>
+              <TouchableOpacity onPress={closeInfoModal}>
+                <MaterialIcons name="close" size={24} color="#888" />
               </TouchableOpacity>
-            </Animated.View>
-          </TouchableOpacity>
-        </KeyboardAvoidingView>
+            </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <ScaledText variant="body">
+                This map identifies natural hazards in Luzon and helps you locate the nearest evacuation centers within a 10km radius.
+              </ScaledText>
+            </ScrollView>
+            <TouchableOpacity style={styles.modalCloseBtn} onPress={closeInfoModal}>
+              <ScaledText variant="button" style={{ color: "#FFF" }}>Understood</ScaledText>
+            </TouchableOpacity>
+          </Animated.View>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -1075,36 +583,6 @@ export default function HazardMap() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.background },
   container: { flex: 1 },
-
-  locationDisabledContainer: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 40,
-    backgroundColor: COLORS.background,
-  },
-  locationDisabledIconWrap: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: "#F2F2F7",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 20,
-  },
-  locationDisabledTitle: {
-    color: COLORS.text.primary,
-    textAlign: "center",
-    marginBottom: 10,
-  },
-  locationDisabledBody: {
-    color: COLORS.text.secondary,
-    textAlign: "center",
-    lineHeight: 22,
-  },
-
-  scrollContainer: { flex: 1 },
-
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -1116,12 +594,8 @@ const styles = StyleSheet.create({
     borderBottomColor: COLORS.border,
   },
   headerContent: { flex: 1 },
-  headerTop: { flexDirection: "row", alignItems: "center", gap: 12 },
-  headerTitle: {
-    color: COLORS.text.primary,
-    letterSpacing: 0.3,
-  },
-  headerSub: { color: COLORS.text.tertiary, marginTop: 2 },
+  headerTop: { flexDirection: "row", alignItems: "center" },
+  headerTitle: { color: COLORS.text.primary, fontWeight: "900", letterSpacing: 0.5 },
   headerControls: { flexDirection: "row", gap: 10 },
   headerBtn: {
     width: 40,
@@ -1130,391 +604,97 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.background,
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: COLORS.border,
   },
-
   tabContainer: {
     flexDirection: "row",
     marginHorizontal: 16,
     marginVertical: 12,
-    backgroundColor: "transparent",
-    height: 48,
-    position: "relative",
-  },
-  tabBackground: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: COLORS.background,
+    backgroundColor: "#EEE",
     borderRadius: 24,
+    height: 48,
+    padding: 4,
   },
-  tab: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    borderRadius: 22,
-    marginHorizontal: 4,
-    zIndex: 1,
-  },
-  tabActive: {
-    backgroundColor: COLORS.primary,
-    shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  tabText: {
-    color: COLORS.text.secondary,
-  },
-  tabTextActive: { color: "#FFF" },
-
-  mapContainer: {
-    paddingHorizontal: 0,
-    marginBottom: 0,
-  },
+  tabBackground: { position: "absolute", borderRadius: 24 },
+  tab: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 20 },
+  tabActive: { backgroundColor: COLORS.primary },
+  tabText: { color: COLORS.text.secondary },
+  tabTextActive: { color: "#FFF", fontWeight: "700" },
+  scrollContainer: { flex: 1 },
+  mapContainer: { paddingBottom: 20 },
   mapWrap: {
     height: height * 0.4,
     marginHorizontal: 16,
-    marginTop: 12,
+    marginTop: 8,
     borderRadius: 20,
     overflow: "hidden",
-    position: "relative",
-    backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
+    backgroundColor: "#EEE",
   },
   map: { flex: 1 },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: COLORS.background,
-  },
-  spinner: { marginBottom: 16 },
-  loadingText: {
-    color: COLORS.text.secondary,
-  },
-
-  volcMarker: {
-    backgroundColor: COLORS.hazard.volcano,
-    borderRadius: 20,
-    padding: 8,
-    borderWidth: 3,
-    borderColor: "#FFF",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 5,
-  },
+  loadingContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
   centerMarker: {
     backgroundColor: COLORS.primary,
     borderRadius: 16,
     padding: 6,
-    borderWidth: 2.5,
+    borderWidth: 2,
     borderColor: "#FFF",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 4,
   },
-  centerMarkerActive: {
-    backgroundColor: COLORS.text.primary,
-    transform: [{ scale: 1.3 }],
-    borderWidth: 3,
-  },
-
-  legend: {
-    position: "absolute",
-    bottom: 12,
-    left: 12,
-    backgroundColor: "rgba(255,255,255,0.98)",
-    borderRadius: 14,
-    padding: 12,
-    minWidth: 150,
-    borderWidth: 1,
-    borderColor: "rgba(0,0,0,0.1)",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  legendTitle: {
-    color: COLORS.text.primary,
-    marginBottom: 8,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-  },
-  legendItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginBottom: 6,
-  },
-  legendIndicator: { width: 12, height: 12, borderRadius: 4 },
-  legendText: {
-    color: COLORS.text.secondary,
-  },
-
-  zoomControls: {
-    position: "absolute",
-    top: 12,
-    right: 12,
-    gap: 8,
-  },
-  zoomBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: COLORS.surface,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1.5,
-    borderColor: COLORS.border,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-
-  recenterBtn: {
-    position: "absolute",
-    bottom: 12,
-    right: 12,
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: COLORS.surface,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1.5,
-    borderColor: COLORS.border,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-
-  cityPill: {
-    position: "absolute",
-    top: 12,
-    alignSelf: "center",
-    left: "50%",
-    transform: [{ translateX: -80 }],
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: "rgba(255,255,255,0.97)",
-    borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: "rgba(214,40,40,0.2)",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-    minWidth: 160,
-    justifyContent: "center",
-  },
-  cityPillText: {
-    color: COLORS.text.primary,
-  },
-  cityPillCount: {
-    color: COLORS.primary,
-    marginLeft: 2,
-  },
-
+  centerMarkerActive: { backgroundColor: "#000", transform: [{ scale: 1.2 }] },
   card: {
     marginHorizontal: 16,
     marginTop: 14,
-    marginBottom: 0,
     backgroundColor: COLORS.surface,
     borderRadius: 18,
-    overflow: "hidden",
+    padding: 14,
     borderWidth: 1,
     borderColor: COLORS.border,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 4,
   },
-  cardHeader: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    padding: 14,
-    gap: 12,
-  },
-  cardIcon: {
-    width: 40,
-    height: 40,
-    backgroundColor: "rgba(214, 40, 40, 0.1)",
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  cardHeader: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 10 },
+  cardIcon: { width: 40, height: 40, backgroundColor: "#FFF0F0", borderRadius: 10, alignItems: "center", justifyContent: "center" },
   cardInfo: { flex: 1 },
-  cardName: {
-    color: COLORS.text.primary,
-    marginBottom: 2,
-  },
-  cardType: {
-    color: COLORS.text.secondary,
-  },
-  closeBtn: { padding: 4 },
-  cardDivider: { height: 1, backgroundColor: COLORS.border },
-  cardDetails: { padding: 14, gap: 12 },
-  detailRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 12,
-  },
-  detailText: { flex: 1 },
-  detailLabel: {
-    color: COLORS.text.tertiary,
-    textTransform: "uppercase",
-    letterSpacing: 0.3,
-  },
-  detailValue: {
-    color: COLORS.text.primary,
-    marginTop: 2,
-  },
+  cardName: { fontSize: 16, fontWeight: "800" },
+  cardType: { fontSize: 12, color: "#888" },
+  cardDetails: { marginBottom: 14 },
   dirBtn: {
     backgroundColor: COLORS.primary,
-    marginHorizontal: 14,
-    marginBottom: 14,
     borderRadius: 12,
-    height: 44,
+    height: 48,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 4,
   },
-  dirBtnTxt: { color: "#FFF" },
-
-  sources: {
-    marginHorizontal: 16,
-    marginVertical: 12,
-    backgroundColor: COLORS.surface,
-    borderRadius: 18,
-    padding: 14,
+  listSection: { marginTop: 20, paddingHorizontal: 16 },
+  listTitle: { fontSize: 10, fontWeight: "800", color: "#AAA", letterSpacing: 1, marginBottom: 10 },
+  listItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFF",
+    marginBottom: 8,
+    borderRadius: 14,
+    padding: 12,
     borderWidth: 1,
     borderColor: COLORS.border,
-    marginBottom: 8,
   },
-  sourcesTitle: {
-    color: COLORS.text.primary,
-    marginBottom: 12,
-    letterSpacing: 0.3,
-  },
-  sourceGrid: {
-    flexDirection: "row",
-    justifyContent: "space-around",
-  },
-  sourceItem: { alignItems: "center", gap: 8, flex: 1 },
-  sourceIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  sourceLabel: {
-    color: COLORS.text.secondary,
-    textAlign: "center",
-  },
-
-  footer: {
-    textAlign: "center",
-    color: COLORS.text.tertiary,
-    marginBottom: 16,
-  },
-
-  modalContainer: { flex: 1 },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.55)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
-  },
-  modalBox: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 28,
-    padding: 20,
-    width: "100%",
-    maxHeight: height * 0.8,
-    maxWidth: 500,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 16,
-    elevation: 10,
-  },
-  modalHead: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 18,
-    paddingBottom: 14,
-    borderBottomWidth: 1.5,
-    borderBottomColor: COLORS.border,
-  },
-  modalTitle: {
-    color: COLORS.text.primary,
-    letterSpacing: 0.2,
-    flex: 1,
-  },
-  modalScroll: { marginHorizontal: -4, marginBottom: 16 },
-  section: { marginBottom: 18 },
-  sectionTitle: {
-    color: COLORS.text.primary,
-    marginBottom: 8,
-    letterSpacing: 0.3,
-  },
-  sectionBody: {
-    color: COLORS.text.secondary,
-    lineHeight: 20,
-  },
-  bulletList: { gap: 6 },
-  bullet: {
-    color: COLORS.text.secondary,
-    lineHeight: 18,
-  },
-  modalCloseBtn: {
-    marginTop: 12,
-    backgroundColor: COLORS.primary,
-    borderRadius: 14,
-    height: 48,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  modalCloseTxt: { color: "#FFF" },
+  listIconWrap: { width: 50, height: 50, backgroundColor: "#FFF0F0", borderRadius: 25, alignItems: "center", justifyContent: "center", marginRight: 12, overflow: "hidden" },
+  centerThumb: { width: 50, height: 50, borderRadius: 25 },
+  emptyState: { padding: 40, alignItems: "center" },
+  volcMarker: { backgroundColor: COLORS.hazard.volcano, borderRadius: 15, padding: 6, borderWidth: 2, borderColor: "#FFF" },
+  legend: { position: "absolute", bottom: 10, left: 10, backgroundColor: "#FFF", padding: 8, borderRadius: 10, borderWidth: 1, borderColor: "#EEE" },
+  legendTitle: { fontWeight: "800", marginBottom: 4 },
+  legendItem: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 2 },
+  legendIndicator: { width: 10, height: 10, borderRadius: 2 },
+  footerWrap: { paddingVertical: 20, alignItems: "center" },
+  footer: { color: "#AAA" },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "center", alignItems: "center", padding: 20 },
+  modalBox: { backgroundColor: "#FFF", borderRadius: 24, padding: 20, width: "100%", maxWidth: 400 },
+  modalHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
+  modalCloseBtn: { backgroundColor: COLORS.primary, borderRadius: 12, height: 48, alignItems: "center", justifyContent: "center", marginTop: 20 },
+  locationDisabledContainer: { flex: 1, alignItems: "center", justifyContent: "center", padding: 40 },
+  locationDisabledIconWrap: { width: 80, height: 80, borderRadius: 40, backgroundColor: "#EEE", alignItems: "center", justifyContent: "center", marginBottom: 20 },
+  locationDisabledTitle: { fontWeight: "800", marginBottom: 10 },
+  locationDisabledBody: { color: "#888", textAlign: "center" },
 });

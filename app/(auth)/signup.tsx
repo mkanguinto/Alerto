@@ -48,25 +48,25 @@ export default function Signup() {
   async function handleSignup() {
     // Validation
     if (!name || !email || !password || !confirmPassword) {
-      Alert.alert("Error", "Please fill in all fields.");
+      Alert.alert("Notice", "Please fill in all fields.");
       shake();
       return;
     }
     
     if (password !== confirmPassword) {
-      Alert.alert("Error", "Passwords do not match.");
+      Alert.alert("Notice", "Passwords do not match.");
       shake();
       return;
     }
     
     if (password.length < 6) {
-      Alert.alert("Error", "Password must be at least 6 characters.");
+      Alert.alert("Notice", "Password must be at least 6 characters.");
       shake();
       return;
     }
 
     if (!email.includes("@") || !email.includes(".")) {
-      Alert.alert("Error", "Please enter a valid email address.");
+      Alert.alert("Notice", "Please enter a valid email address.");
       shake();
       return;
     }
@@ -109,7 +109,7 @@ export default function Signup() {
       } else if (error.code === "auth/weak-password") {
         Alert.alert("Signup Failed", "Password should be at least 6 characters.");
       } else {
-        Alert.alert("Signup Failed", error.message || "Something went wrong. Please try again.");
+        Alert.alert("Signup Failed", "Something went wrong. Please try again.");
       }
     } finally {
       setLoading(false);

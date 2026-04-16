@@ -33,7 +33,7 @@ export default function TermsAndConditions() {
       await SecureStore.setItemAsync('hasSeenTerms', 'true');
       router.replace('/(auth)/login');
     } catch (error) {
-      Alert.alert('Error', 'Could not save your acceptance. Please try again.');
+      Alert.alert('Notice', 'Could not save your acceptance. Please try again.');
     } finally {
       setSaving(false);
     }

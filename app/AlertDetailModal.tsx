@@ -165,15 +165,17 @@ function getMetricsForAlert(alert: AlertItem): MetricCard[] {
       ];
 
     case "earthquake":
+      const mag = raw.properties?.mag || raw.magnitude || 0;
+      const depth = raw.geometry?.coordinates?.[2] || raw.depth || 0;
       return [
         {
           label: "Magnitude",
-          value: `${raw.magnitude?.toFixed(1) || "N/A"}`,
+          value: `${mag.toFixed(1)}`,
           color: "#C8E6C9",
         },
         {
           label: "Depth",
-          value: `${raw.depth?.toFixed(1) || "N/A"} km`,
+          value: `${depth.toFixed(1)} km`,
           color: "#A5D6A7",
         },
         {
@@ -255,6 +257,8 @@ export default function AlertDetailModal({
     });
   };
 
+  const displayLocation = alert.raw?.properties?.place || alert.raw?.location || "";
+
   return (
     <SafeAreaView style={styles.container}>
       {/* Header Section */}
@@ -269,9 +273,9 @@ export default function AlertDetailModal({
               <Image source={alert.icon} style={styles.headerIcon} />
             )}
             <View style={{ flex: 1 }}>
-              <Text style={styles.headerLocation}>
-                {alert.raw.location || "Unknown Location"}
-              </Text>
+              {displayLocation ? (
+                <Text style={styles.headerLocation}>{displayLocation}</Text>
+              ) : null}
               <View style={styles.headerTitleRow}>
                 <Text style={styles.headerTitle}>{alert.title}</Text>
                 <View style={[styles.levelBadgeHeader]}>
@@ -304,12 +308,13 @@ export default function AlertDetailModal({
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>INCIDENT DETAILS</Text>
 
-          <View style={styles.detailItem}>
-            <Text style={styles.detailLabel}>Location</Text>
-            <Text style={styles.detailValue}>
-              {alert.raw.location || "Unknown"}
-            </Text>
-          </View>
+          {/* Hide Location, Magnitude and Depth items here to avoid duplication with Header/Cards */}
+          {alert.type !== "earthquake" && displayLocation ? (
+            <View style={styles.detailItem}>
+              <Text style={styles.detailLabel}>Location</Text>
+              <Text style={styles.detailValue}>{displayLocation}</Text>
+            </View>
+          ) : null}
 
           <View style={styles.detailItem}>
             <Text style={styles.detailLabel}>Date & Time</Text>
@@ -318,23 +323,10 @@ export default function AlertDetailModal({
             </Text>
           </View>
 
-          {alert.raw.magnitude && (
+          {alert.raw.riseRate && (
             <View style={styles.detailItem}>
-              <Text style={styles.detailLabel}>Magnitude</Text>
-              <Text style={styles.detailValue}>
-                {alert.raw.magnitude.toFixed(1)}
-              </Text>
-            </View>
-          )}
-
-          {alert.raw.depth && (
-            <View style={styles.detailItem}>
-              <Text style={styles.detailLabel}>Depth</Text>
-              <Text style={styles.detailValue}>
-                {typeof alert.raw.depth === "number"
-                  ? `${alert.raw.depth.toFixed(1)} km`
-                  : alert.raw.depth}
-              </Text>
+              <Text style={styles.detailLabel}>Estimated Rise Rate</Text>
+              <Text style={styles.detailValue}>{alert.raw.riseRate}</Text>
             </View>
           )}
 
@@ -354,7 +346,6 @@ export default function AlertDetailModal({
             </View>
           )}
 
-          <Text style={styles.descriptionText}>{alert.desc}</Text>
         </View>
 
         {/* Emergency Contacts */}
@@ -429,14 +420,14 @@ export default function AlertDetailModal({
               <View style={{ flex: 1 }}>
                 <Text style={styles.infoTitle}>Data Source</Text>
                 <Text style={styles.infoText}>
-                  {alert.type === "earthquake" ? "PHIVOLCS" : "PAGASA"}
+                  {alert.type === "earthquake" ? "USGS API" : "PAGASA"}
                 </Text>
               </View>
             </View>
             <Text style={styles.infoLink}>
               Official alerts:{" "}
               {alert.type === "earthquake"
-                ? "phivolcs.dost.gov.ph"
+                ? "earthquake.usgs.gov"
                 : "pagasa.dost.gov.ph"}
             </Text>
           </View>

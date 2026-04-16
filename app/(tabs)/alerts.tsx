@@ -14,24 +14,9 @@ import {
 } from "react-native";
 
 import AlertDetailModal from "../AlertDetailModal";
-import { useAlerts } from '../AlertsContext';
+import { useAlerts, AlertItem } from '../AlertsContext';
 import { ScaledText } from "../ScaledText";
-
-type AlertType = "earthquake" | "typhoon" | "flood" | "storm" | "fire" | "rain" | "heat";
-
-type AlertItem = {
-  id: string;
-  type: AlertType;
-  level: string;
-  title: string;
-  desc: string;
-  time: string;
-  color: string;
-  icon: any;
-  raw: any;
-  distance?: number;
-  isLocationBased?: boolean;
-};
+import { LoadingScreen } from '../../components/LoadingScreen';
 
 const CATEGORIES = [
   { id: "all",        label: "All Categories" },
@@ -44,12 +29,14 @@ const CATEGORIES = [
 
 export default function Alerts() {
   const {
-    alerts,
+    filteredAlerts: rawAlerts,
     loading,
     mode,
     setMode,
     liveError,
     refresh,
+    sortMode,
+    setSortMode,
   } = useAlerts();
 
   const [refreshing, setRefreshing]               = useState(false);
@@ -63,7 +50,7 @@ export default function Alerts() {
     setRefreshing(false);
   };
 
-  const filtered         = filter === "all" ? alerts : alerts.filter(a => a.type === filter);
+  const filtered = filter === "all" ? rawAlerts : rawAlerts.filter(a => a.type === filter);
   const selectedCategory = CATEGORIES.find(c => c.id === filter);
 
   return (
@@ -144,6 +131,36 @@ export default function Alerts() {
           )}
         </View>
 
+        {/* Sort Selector */}
+        <View style={styles.sortContainer}>
+          <ScaledText variant="label" style={styles.sortLabel}>SORT BY:</ScaledText>
+          <View style={styles.sortButtons}>
+            {[
+              { id: 'date', label: 'Recent', icon: 'time-outline' },
+              { id: 'severity', label: 'Severity', icon: 'warning-outline' },
+              { id: 'distance', label: 'Distance', icon: 'location-outline' },
+            ].map((option) => (
+              <TouchableOpacity
+                key={option.id}
+                style={[styles.sortBtn, sortMode === option.id && styles.sortBtnActive]}
+                onPress={() => setSortMode(option.id as any)}
+              >
+                <Ionicons 
+                  name={option.icon as any} 
+                  size={14} 
+                  color={sortMode === option.id ? "#FFF" : "#666"} 
+                />
+                <ScaledText 
+                  variant="label" 
+                  style={[styles.sortBtnText, sortMode === option.id && styles.sortBtnActiveText]}
+                >
+                  {option.label}
+                </ScaledText>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
         {/* Mode info banners */}
         {mode === 'demo' && (
           <View style={styles.infoBanner}>
@@ -165,13 +182,11 @@ export default function Alerts() {
 
         {/* Alerts List */}
         {loading ? (
-          <View style={styles.emptyWrap}>
-            <ActivityIndicator size="large" color="#D62828" />
-            <ScaledText variant="body" style={styles.emptyText}>
-              {mode === 'live'
-                ? 'Fetching live data from USGS & OpenWeatherMap...'
-                : 'Loading demo alerts...'}
-            </ScaledText>
+          <View style={{ height: 400 }}>
+            <LoadingScreen 
+              message={mode === 'live' ? "Fetching live data..." : "Loading demo alerts..."}
+              subMessage={mode === 'live' ? "Connecting to USGS & OpenWeatherMap" : "Preparing simulator data"}
+            />
           </View>
         ) : filtered.length === 0 ? (
           <View style={styles.emptyWrap}>
@@ -333,19 +348,54 @@ const styles = StyleSheet.create({
   dropdownItemIcon: {},
   dropdownItemText: { color: "#666", flex: 1 },
   dropdownItemTextActive: { color: "#D62828" },
+  
+  sortContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    backgroundColor: "#FFFFFF",
+    gap: 12,
+  },
+  sortLabel: { color: "#888", fontWeight: "700" },
+  sortButtons: {
+    flex: 1,
+    flexDirection: "row",
+    gap: 8,
+  },
+  sortBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: "#F2F2F7",
+    gap: 4,
+    borderWidth: 1,
+    borderColor: "#E5E5EA",
+  },
+  sortBtnActive: {
+    backgroundColor: "#D62828",
+    borderColor: "#D62828",
+  },
+  sortBtnText: { color: "#666", fontSize: 11, fontWeight: "600" },
+  sortBtnActiveText: { color: "#FFF" },
 
   alertsList: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 24 },
   alertsCount: { color: "#888", marginBottom: 10 },
   alertCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 16,
+    borderRadius: 20,
     marginBottom: 16,
     padding: 16,
+    borderWidth: 1,
+    borderColor: "#F0F0F0",
     shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.05,
-    shadowRadius: 4,
+    shadowRadius: 10,
     elevation: 2,
-    shadowOffset: { width: 0, height: 2 },
   },
   alertHeaderRow: {
     flexDirection: "row",
